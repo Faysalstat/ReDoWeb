@@ -29,6 +29,9 @@ from ..models import AIModelSetting
 from . import tier_service
 
 VISION_MODEL_KEY = "vision_model"
+# Phase 2 image agent: same ai_model_settings table, two more keys.
+IMAGE_MODEL_KEY = "image_model"
+IMAGE_QC_MODEL_KEY = "image_qc_model"
 
 
 def _with_session(db: Session | None, fn):
@@ -48,13 +51,36 @@ def get_generation_model(tier_key: str, db: Session | None = None) -> str:
     return get_settings().generation_model
 
 
-def get_vision_model(db: Session | None = None) -> str:
+def _get_override(key: str, db: Session | None) -> str | None:
     def _query(session: Session) -> str | None:
-        row = session.get(AIModelSetting, VISION_MODEL_KEY)
+        row = session.get(AIModelSetting, key)
         return row.model_name if row is not None else None
 
-    override = _with_session(db, _query)
+    return _with_session(db, _query)
+
+
+def get_vision_model(db: Session | None = None) -> str:
+    override = _get_override(VISION_MODEL_KEY, db)
     return override or get_settings().vision_model
+
+
+def get_image_model(db: Session | None = None) -> str:
+    """Model that generates logo/hero/section images (Phase 2)."""
+    override = _get_override(IMAGE_MODEL_KEY, db)
+    return override or get_settings().image_model
+
+
+def get_image_qc_model(db: Session | None = None) -> str:
+    """Vision model that scores generated images. Order: DB row, then
+    config.py's image_qc_model, then the shared vision model (which has
+    its own DB override and default)."""
+    override = _get_override(IMAGE_QC_MODEL_KEY, db)
+    if override:
+        return override
+    configured = get_settings().image_qc_model
+    if configured:
+        return configured
+    return get_vision_model(db)
 
 
 def set_vision_model(model_name: str, admin_id: uuid.UUID, db: Session | None = None) -> AIModelSetting:

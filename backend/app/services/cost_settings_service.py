@@ -76,3 +76,84 @@ def get_usd_per_credit(db: Session | None = None) -> float:
 
 def set_usd_per_credit(value: float, admin_id: uuid.UUID, db: Session | None = None) -> CostSetting:
     return _set_value(USD_PER_CREDIT_KEY, value, admin_id, db)
+
+
+# ---------------------------------------------------------------------------
+# Phase 2 settings (docs/phase2-implementation-plan.md M1). Same table and
+# same missing-row-means-config-default rule. cost_settings.value is a
+# float, so integer settings are rounded and clamped to a safe range: a
+# bad admin value (negative, fractional, out of range) can never produce a
+# negative charge, a negative count, or an impossible QC threshold.
+# ---------------------------------------------------------------------------
+
+IMAGE_REGEN_CREDITS_KEY = "image_regen_credits"
+IMAGE_FREE_BATCHES_PER_DAY_KEY = "image_free_batches_per_day"
+IMAGE_QC_MIN_SCORE_KEY = "image_qc_min_score"
+SECTION_IMAGE_COUNT_KEY = "section_image_count"
+NEW_SITE_GENERATION_CREDITS_KEY = "new_site_generation_credits"
+DRAFT_EXPIRY_DAYS_KEY = "draft_expiry_days"
+ALLOW_PEOPLE_IN_IMAGES_KEY = "allow_people_in_images"
+IMAGE_COST_ESTIMATE_USD_KEY = "image_cost_estimate_usd"
+
+# QC scores are on a 1..5 scale.
+IMAGE_QC_SCORE_MIN = 1
+IMAGE_QC_SCORE_MAX = 5
+
+
+def _get_int(key: str, default: int, db: Session | None, *, minimum: int, maximum: int | None = None) -> int:
+    value = int(round(_get_value(key, default, db)))
+    value = max(minimum, value)
+    if maximum is not None:
+        value = min(maximum, value)
+    return value
+
+
+def get_image_regen_credits(db: Session | None = None) -> int:
+    """Credits per paid image batch. 0 is allowed (free regenerations)."""
+    return _get_int(IMAGE_REGEN_CREDITS_KEY, get_settings().image_regen_credits_default, db, minimum=0)
+
+
+def get_image_free_batches_per_day(db: Session | None = None) -> int:
+    """Free image batches per user per day. 0 means every batch is paid."""
+    return _get_int(
+        IMAGE_FREE_BATCHES_PER_DAY_KEY, get_settings().image_free_batches_per_day_default, db, minimum=0
+    )
+
+
+def get_image_qc_min_score(db: Session | None = None) -> int:
+    """Lowest QC score (1..5) a candidate needs to pass."""
+    return _get_int(
+        IMAGE_QC_MIN_SCORE_KEY,
+        get_settings().image_qc_min_score_default,
+        db,
+        minimum=IMAGE_QC_SCORE_MIN,
+        maximum=IMAGE_QC_SCORE_MAX,
+    )
+
+
+def get_section_image_count(db: Session | None = None) -> int:
+    """Section images generated per new site. 0 turns them off."""
+    return _get_int(SECTION_IMAGE_COUNT_KEY, get_settings().section_image_count_default, db, minimum=0)
+
+
+def get_new_site_generation_credits(db: Session | None = None) -> int:
+    """Credits charged when a new-site draft is submitted for generation."""
+    return _get_int(
+        NEW_SITE_GENERATION_CREDITS_KEY, get_settings().new_site_generation_credits_default, db, minimum=0
+    )
+
+
+def get_draft_expiry_days(db: Session | None = None) -> int:
+    """Days before an unsubmitted draft expires. At least 1, so a draft
+    never expires the moment it is created."""
+    return _get_int(DRAFT_EXPIRY_DAYS_KEY, get_settings().draft_expiry_days_default, db, minimum=1)
+
+
+def get_allow_people_in_images(db: Session | None = None) -> bool:
+    """Stored as 0/1. Any value >= 0.5 counts as on."""
+    return _get_value(ALLOW_PEOPLE_IN_IMAGES_KEY, get_settings().allow_people_in_images_default, db) >= 0.5
+
+
+def get_image_cost_estimate_usd(db: Session | None = None) -> float:
+    """Estimated USD per generated image, for the cost gate. Never negative."""
+    return max(0.0, float(_get_value(IMAGE_COST_ESTIMATE_USD_KEY, get_settings().image_cost_estimate_usd_default, db)))

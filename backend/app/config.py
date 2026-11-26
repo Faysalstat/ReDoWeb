@@ -38,6 +38,12 @@ class Settings(BaseSettings):
     openrouter_app_name: str = "ReDoWebs"
     vision_model: str = "deepseek/deepseek-v4-flash-vision-exp"
 
+    # Phase 2 image agent (docs/phase2-implementation-plan.md M1). An
+    # ai_model_settings row (model_config_service) overrides these.
+    # image_qc_model=None means "use the vision model".
+    image_model: str = "google/gemini-2.5-flash-image"
+    image_qc_model: str | None = None
+
     generation_model: str = "deepseek/deepseek-v4.1-flash"
     generation_max_tokens: int = 16000
     generation_max_iterations: int = 24
@@ -114,6 +120,18 @@ class Settings(BaseSettings):
     # rate existed anywhere in this codebase before this feature.
     generation_cost_alert_usd_default: float = 1.00
     usd_per_credit_default: float = 1.00
+
+    # Phase 2 cold-start defaults for cost_settings rows (same
+    # missing-row-means-default rule; see cost_settings_service). The
+    # table stores floats, so the getters convert integer/boolean ones.
+    image_regen_credits_default: int = 2
+    image_free_batches_per_day_default: int = 3
+    image_qc_min_score_default: int = 3
+    section_image_count_default: int = 3
+    new_site_generation_credits_default: int = 1
+    draft_expiry_days_default: int = 7
+    allow_people_in_images_default: int = 0
+    image_cost_estimate_usd_default: float = 0.05
 
     # PayPal (Orders v2 + JS SDK buttons) -- see docs/paypal-payments-plan.md.
     # paypal_env picks the API host: "sandbox" for testing, "live" for real

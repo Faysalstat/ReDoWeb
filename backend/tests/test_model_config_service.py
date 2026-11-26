@@ -98,3 +98,73 @@ def test_set_vision_model_updates_existing_row(db_session):
     rows = db_session.query(AIModelSetting).filter(AIModelSetting.key == "vision_model").all()
     assert len(rows) == 1
     assert rows[0].model_name == "anthropic/claude-opus-5"
+
+
+# --- Phase 2 image models (T1.2) --------------------------------------------
+
+
+class _FakeSessionByKey:
+    """Returns a row per ai_model_settings key, so fallbacks between keys
+    can be tested."""
+
+    def __init__(self, rows: dict):
+        self._rows = rows
+
+    def get(self, _model, key):
+        name = self._rows.get(key)
+        return types.SimpleNamespace(model_name=name) if name is not None else None
+
+
+def test_get_image_model_falls_back_to_config_default_when_no_row():
+    db = _FakeSessionByKey({})
+
+    assert model_config_service.get_image_model(db) == get_settings().image_model
+    assert get_settings().image_model == "google/gemini-2.5-flash-image"
+
+
+def test_get_image_model_uses_db_override_when_present():
+    db = _FakeSessionByKey({model_config_service.IMAGE_MODEL_KEY: "openai/gpt-image-1"})
+
+    assert model_config_service.get_image_model(db) == "openai/gpt-image-1"
+
+
+def test_get_image_qc_model_uses_db_override_when_present():
+    db = _FakeSessionByKey(
+        {
+            model_config_service.IMAGE_QC_MODEL_KEY: "openai/gpt-4o-mini",
+            model_config_service.VISION_MODEL_KEY: "some/vision-model",
+        }
+    )
+
+    assert model_config_service.get_image_qc_model(db) == "openai/gpt-4o-mini"
+
+
+def test_get_image_qc_model_falls_back_to_config_vision_model_by_default():
+    db = _FakeSessionByKey({})
+
+    assert get_settings().image_qc_model is None
+    assert model_config_service.get_image_qc_model(db) == get_settings().vision_model
+
+
+def test_get_image_qc_model_falls_back_to_vision_model_db_override():
+    db = _FakeSessionByKey({model_config_service.VISION_MODEL_KEY: "some/vision-model"})
+
+    assert model_config_service.get_image_qc_model(db) == "some/vision-model"
+
+
+def test_get_image_qc_model_prefers_config_value_over_vision_model(monkeypatch):
+    settings = get_settings()
+    monkeypatch.setattr(settings, "image_qc_model", "config/qc-model")
+    db = _FakeSessionByKey({model_config_service.VISION_MODEL_KEY: "some/vision-model"})
+
+    assert model_config_service.get_image_qc_model(db) == "config/qc-model"
+
+
+def test_image_model_getters_read_real_rows(db_session):
+    from app.models import AIModelSetting
+
+    db_session.add(AIModelSetting(key=model_config_service.IMAGE_MODEL_KEY, model_name="db/image-model"))
+    db_session.commit()
+
+    assert model_config_service.get_image_model(db_session) == "db/image-model"
+    assert model_config_service.get_image_qc_model(db_session) == get_settings().vision_model
