@@ -81,7 +81,7 @@ Status values: `todo` · `in_progress` · `done` · `blocked (reason)` · `user_
 | T1.2 | Settings. `config.py` defaults: `image_model`, `image_qc_model`, and the numeric settings from plan M1. `model_config_service.get_image_model` / `get_image_qc_model` (the QC model falls back to the vision model). `cost_settings_service` getters for the numeric keys | — | done | New unit tests: default and DB-override cases for every getter |
 | T1.3 | `services/project_display.py::project_display_source()`, used in every response that has `source_url: str` (user list and status, admin projects/users/costs, `admin_analytics_service` dataclasses). Schemas gain `kind: str = "redesign"` | T1.1 | done | `test_project_display.py`. Redesign responses are byte-identical apart from the added `kind` field |
 | T1.4 | Admin project search also matches the current blueprint's `site_name` | T1.1 | done | Unit test on the query builder or the service |
-| T1.5 | **USER GATE:** run `alembic upgrade head`, then `downgrade -1`, then `upgrade head` again on the local DB; open the admin projects page and the history page in client-ng | T1.1–T1.4 | user_gate | — |
+| T1.5 | **USER GATE:** run `alembic upgrade head`, then `downgrade -1`, then `upgrade head` again on the local DB; open the admin projects page and the history page in client-ng | T1.1–T1.4 | user_gate | Alembic targets `localhost:5432/redowebs` (checked). client-ng has `USE_PRODUCTION_API_LOCALLY = true` in `core/api-config.ts`; set it to `false` for local checks, and the same goes for every later UI gate |
 
 ### M2 — Image agent core (needs T0.3)
 | ID | Task | Deps | Status | Done when |
