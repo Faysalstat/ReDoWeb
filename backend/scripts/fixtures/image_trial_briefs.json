@@ -1,0 +1,115 @@
+{
+  "_comment": "Made-up businesses for the Phase 2 M0 image-model trial (docs/phase2-implementation-plan.md). Not real companies. Fields mirror the planned wizard answers (PRD-phase2.md section 4.1). style_card is one of: modern, minimal, bold, elegant, playful.",
+  "briefs": [
+    {
+      "id": "bakery",
+      "business_name": "Crumb & Kettle",
+      "industry": "Bakery / cafe",
+      "category": "business",
+      "description": "Neighbourhood bakery baking sourdough, pastries and seasonal cakes every morning.",
+      "audience": "Local families and office workers nearby",
+      "services": ["Sourdough bread", "Morning pastries", "Custom celebration cakes"],
+      "style_card": "elegant",
+      "colors": ["#7A4E2D", "#F3E9DC"]
+    },
+    {
+      "id": "plumber",
+      "business_name": "FlowFix Plumbing",
+      "industry": "Trades / home services",
+      "category": "service",
+      "description": "Emergency and scheduled plumbing repairs for homes and small offices.",
+      "audience": "Homeowners and landlords",
+      "services": ["Leak repair", "Boiler servicing", "Bathroom installation"],
+      "style_card": "bold",
+      "colors": ["#0B5FFF", "#FFB800"]
+    },
+    {
+      "id": "dental",
+      "business_name": "Brightside Dental",
+      "industry": "Clinic / healthcare",
+      "category": "service",
+      "description": "Family dental clinic offering check-ups, cleaning and cosmetic treatments.",
+      "audience": "Families and adults who are nervous about the dentist",
+      "services": ["Check-ups and cleaning", "Teeth whitening", "Children's dentistry"],
+      "style_card": "minimal",
+      "colors": ["#14B8A6"]
+    },
+    {
+      "id": "photographer",
+      "business_name": "Mara Lindqvist Photography",
+      "industry": "Photographer",
+      "category": "portfolio",
+      "description": "Wedding and portrait photographer working in natural light.",
+      "audience": "Engaged couples and families",
+      "services": ["Weddings", "Family portraits", "Engagement shoots"],
+      "style_card": "elegant",
+      "colors": []
+    },
+    {
+      "id": "agency",
+      "business_name": "Northbeam Digital",
+      "industry": "Marketing agency",
+      "category": "business",
+      "description": "Small agency building websites and running ads for local businesses.",
+      "audience": "Small business owners",
+      "services": ["Web design", "Search ads", "Social media management"],
+      "style_card": "modern",
+      "colors": ["#6D28D9", "#22D3EE"]
+    },
+    {
+      "id": "yoga",
+      "business_name": "Still Water Yoga",
+      "industry": "Fitness / wellness studio",
+      "category": "service",
+      "description": "Calm yoga studio with beginner-friendly classes and weekend workshops.",
+      "audience": "Busy adults looking to de-stress",
+      "services": ["Beginner classes", "Vinyasa flow", "Meditation workshops"],
+      "style_card": "minimal",
+      "colors": ["#4D7C6F", "#EDE6DB"]
+    },
+    {
+      "id": "kids_party",
+      "business_name": "Jumbo Jamboree",
+      "industry": "Events / kids entertainment",
+      "category": "service",
+      "description": "Kids' party entertainers with games, balloon art and bouncy castles.",
+      "audience": "Parents planning birthday parties",
+      "services": ["Party packages", "Balloon art", "Bouncy castle hire"],
+      "style_card": "playful",
+      "colors": ["#FF5A5F", "#FFD23F", "#3BCEAC"]
+    },
+    {
+      "id": "law",
+      "business_name": "Hale & Mercer Solicitors",
+      "industry": "Legal services",
+      "category": "business",
+      "description": "Two-partner law firm handling property, wills and small business contracts.",
+      "audience": "Homebuyers, families and small business owners",
+      "services": ["Property conveyancing", "Wills and probate", "Business contracts"],
+      "style_card": "elegant",
+      "colors": ["#1F2A44", "#B08D57"]
+    },
+    {
+      "id": "illustrator",
+      "business_name": "Pip Okafor",
+      "industry": "Freelance illustrator",
+      "category": "portfolio",
+      "description": "Illustrator making bright editorial and children's book illustrations.",
+      "audience": "Publishers and magazine art directors",
+      "services": ["Editorial illustration", "Children's books", "Brand mascots"],
+      "style_card": "playful",
+      "colors": []
+    },
+    {
+      "id": "landscaping",
+      "business_name": "Greenline Landscapes",
+      "industry": "Landscaping / gardening",
+      "category": "service",
+      "description": "Garden design, lawn care and patio building for residential properties.",
+      "audience": "Homeowners with gardens",
+      "services": ["Garden design", "Lawn care", "Patios and paving"],
+      "style_card": "modern",
+      "colors": ["#2F855A"]
+    }
+  ]
+}
