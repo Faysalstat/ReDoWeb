@@ -14,7 +14,14 @@ class Project(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
-    source_url: Mapped[str] = mapped_column(Text, nullable=False)
+    # Phase 2: "redesign" (crawl a live site, every project before Phase 2)
+    # or "new" (built from a wizard brief -- docs/PRD-phase2.md FR-P2-21).
+    kind: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="redesign", server_default="redesign"
+    )
+    # Nullable in the DB only since Phase 2: a "new" site may have no domain.
+    # API responses still always return a non-null display value.
+    source_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
     rejection_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Set together when tasks_blueprint.py's cost-estimate gate pauses the
@@ -46,6 +53,13 @@ class Project(Base):
     brand_hero_path: Mapped[str | None] = mapped_column(Text, nullable=True)
     brand_assets_later: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false"
+    )
+    # Audit: the wizard draft whose AI images became brand_assets/ (Phase 2).
+    # use_alter: project_drafts.submitted_project_id points back at projects.
+    brand_draft_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("project_drafts.id", use_alter=True, name="fk_projects_brand_draft_id"),
+        nullable=True,
     )
     tos_accepted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     submitted_ip: Mapped[str | None] = mapped_column(INET, nullable=True)
