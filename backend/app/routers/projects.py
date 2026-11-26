@@ -32,6 +32,7 @@ from ..services import (
     cost_estimation_service,
     cost_settings_service,
     generation_status_service,
+    project_display,
     storage_capacity_service,
     tier_actions_service,
     tier_service,
@@ -242,11 +243,14 @@ def list_projects(
     for job in jobs:
         latest_tier_by_project.setdefault(job.project_id, job.tier)
     purchased = wallet_service.purchased_download_tiers(db, current_user.id, [p.id for p in projects])
+    # Only projects without a URL (kind="new") need a site name to display.
+    site_names = project_display.current_site_names(db, [p.id for p in projects if p.source_url is None])
 
     return [
         ProjectListItem(
             project_id=str(p.id),
-            source_url=p.source_url,
+            source_url=project_display.project_display_source(p, site_names.get(p.id)),
+            kind=p.kind,
             status=p.status,
             created_at=p.created_at,
             tier=latest_tier_by_project.get(p.id),
@@ -355,7 +359,10 @@ def get_project_status(
         project_id=project_id,
         status=project.status,
         rejection_reason=project.rejection_reason,
-        source_url=project.source_url,
+        source_url=project_display.project_display_source(
+            project, blueprint_row.site_name if blueprint_row is not None else None
+        ),
+        kind=project.kind,
         blueprint=blueprint_summary,
         generations=generations,
         tiers_total=len(enabled_tiers),

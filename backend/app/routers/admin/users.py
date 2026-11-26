@@ -88,6 +88,7 @@ def get_user_detail(user_id: str, db: Session = Depends(get_db)) -> AdminUserDet
             AdminProjectListItem(
                 project_id=str(item.project_id),
                 source_url=item.source_url,
+                kind=item.kind,
                 status=item.status,
                 owner_email=result.user.email,
                 tier=item.tier,

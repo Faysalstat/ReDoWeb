@@ -10,6 +10,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..models import Blueprint, CreditWallet, GenerationJob, Project, Purchase, TokenUsageLog, User
+from .project_display import current_site_names, display_source, project_display_source
 
 
 def _since(days: int) -> datetime:
@@ -108,6 +109,7 @@ class ProjectListItem:
     tier: str | None
     created_at: datetime
     deleted_at: datetime | None = None
+    kind: str = "redesign"
 
 
 @dataclass
@@ -171,16 +173,18 @@ def list_projects(
     latest_tier_by_project: dict[uuid.UUID, str] = {}
     for project_id, job_tier in jobs:
         latest_tier_by_project.setdefault(project_id, job_tier)
+    site_names = current_site_names(db, [p.id for p, _ in rows if p.source_url is None])
 
     items = [
         ProjectListItem(
             project_id=project.id,
-            source_url=project.source_url,
+            source_url=project_display_source(project, site_names.get(project.id)),
             status=project.status,
             owner_email=email,
             tier=latest_tier_by_project.get(project.id),
             created_at=project.created_at,
             deleted_at=project.deleted_at,
+            kind=project.kind,
         )
         for project, email in rows
     ]
@@ -351,9 +355,13 @@ def cost_by_project(db: Session, days: int, page: int = 1, page_size: int = 25) 
         .offset((page - 1) * page_size)
         .limit(page_size)
     ).all()
+    site_names = current_site_names(db, [row[0] for row in rows if row[1] is None])
     items = [
         CostByProjectRow(
-            project_id=project_id, source_url=source_url, cost_usd=float(cost_usd), call_count=call_count
+            project_id=project_id,
+            source_url=display_source(source_url, site_names.get(project_id)),
+            cost_usd=float(cost_usd),
+            call_count=call_count,
         )
         for project_id, source_url, cost_usd, call_count in rows
     ]

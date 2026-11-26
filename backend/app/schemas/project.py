@@ -10,7 +10,11 @@ class ProjectSubmitResponse(BaseModel):
 
 class ProjectListItem(BaseModel):
     project_id: str
+    # Always non-null: a project without a URL gets a display label
+    # (services/project_display.py).
     source_url: str
+    # "redesign" (crawled from a live site) or "new" (built from a brief).
+    kind: str = "redesign"
     status: str
     created_at: datetime
     tier: str | None = None
@@ -93,6 +97,7 @@ class ProjectStatusResponse(BaseModel):
     status: str
     rejection_reason: str | None = None
     source_url: str
+    kind: str = "redesign"
     blueprint: ProjectBlueprintSummary | None = None
     # One entry per tier that has finished generating so far -- populated
     # progressively as each tier succeeds, not only once the whole project

@@ -6,6 +6,7 @@ from pydantic import BaseModel
 class AdminProjectListItem(BaseModel):
     project_id: str
     source_url: str
+    kind: str = "redesign"
     status: str
     owner_email: str
     tier: str | None = None
@@ -68,6 +69,7 @@ class AdminPaidTier(BaseModel):
 class AdminProjectDetailResponse(BaseModel):
     project_id: str
     source_url: str
+    kind: str = "redesign"
     status: str
     rejection_reason: str | None = None
     owner_email: str

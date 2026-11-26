@@ -79,7 +79,7 @@ Status values: `todo` · `in_progress` · `done` · `blocked (reason)` · `user_
 |---|---|---|---|---|
 | T1.1 | Alembic migration `phase2_foundations` (down_revision `e7b1c4d9a2f6`), additive only. Adds: `projects.kind` default `'redesign'`, `projects.brand_draft_id`, `source_url` DROP NOT NULL, the `project_drafts` table (with a partial unique index on `(user_id, kind) WHERE submitted_project_id IS NULL`) and the `image_batches` table. New models `ProjectDraft` and `ImageBatch`, exported from `app/models/__init__.py`. `SubmissionLog.url` stays NOT NULL | — | done | Models import; downgrade reverses everything; suite green. Migration `2851f1f6b786`; adds `image_batches.user_id` (for the daily free-batch count). `status`/`is_free` have Python defaults only, so insert through the ORM |
 | T1.2 | Settings. `config.py` defaults: `image_model`, `image_qc_model`, and the numeric settings from plan M1. `model_config_service.get_image_model` / `get_image_qc_model` (the QC model falls back to the vision model). `cost_settings_service` getters for the numeric keys | — | done | New unit tests: default and DB-override cases for every getter |
-| T1.3 | `services/project_display.py::project_display_source()`, used in every response that has `source_url: str` (user list and status, admin projects/users/costs, `admin_analytics_service` dataclasses). Schemas gain `kind: str = "redesign"` | T1.1 | todo | `test_project_display.py`. Redesign responses are byte-identical apart from the added `kind` field |
+| T1.3 | `services/project_display.py::project_display_source()`, used in every response that has `source_url: str` (user list and status, admin projects/users/costs, `admin_analytics_service` dataclasses). Schemas gain `kind: str = "redesign"` | T1.1 | done | `test_project_display.py`. Redesign responses are byte-identical apart from the added `kind` field |
 | T1.4 | Admin project search also matches the current blueprint's `site_name` | T1.1 | todo | Unit test on the query builder or the service |
 | T1.5 | **USER GATE:** run `alembic upgrade head`, then `downgrade -1`, then `upgrade head` again on the local DB; open the admin projects page and the history page in client-ng | T1.1–T1.4 | user_gate | — |
 
@@ -112,7 +112,7 @@ Status values: `todo` · `in_progress` · `done` · `blocked (reason)` · `user_
 | T4.4 | `cost_estimation_service`: `extra_fixed_usd` | — | todo | Default 0 keeps the old result |
 | T4.5 | `tier_actions_service.latest_page_count`: blueprint fallback for `kind == "new"` only | T4.0, T1.1 | todo | Pin + new-site test |
 | T4.6 | `workers/tasks_brief.build_brief_blueprint_task` (section images best-effort, cost gate reused, same fan-out) + registration | T2.4, T4.1–T4.4 | todo | Section-image failure still reaches `blueprint_ready`; fan-out count |
-| T4.7 | `_create_project` refactor (same behaviour) + `POST /projects/new-site` + `credits_for_initial_generation` | T4.0, T4.6 | todo | T4.0 pins still pass; new-site validation tests |
+| T4.7 | `_create_project` refactor (same behaviour) + `POST /projects/new-site` + `credits_for_initial_generation` | T4.0, T4.6 | todo | T4.0 pins still pass; new-site validation tests; route-level tests that a null-URL project renders in the user list, status and admin detail (from the T1.3 review) |
 | T4.8 | **USER GATE:** create one 3-page new site end to end via the API, with `openai/gpt-4o-mini` set on the tier and as the vision model **for the test only**; then buy a tier and run Generate all pages | T4.7 | user_gate | — |
 
 ### M5 — Placeholders, empty boxes, SEO/ZIP
@@ -169,4 +169,5 @@ T2.2, T2.5, T3.2, T4.0 and T4.4 don't depend on the M0 trial, and neither does a
 |---|---|---|---|---|
 | 2026-11-26 | T0.1 | done | 590 passed / 1 env-failure | `33f866c9` |
 | 2026-11-27 | T1.1 | done (tester PASS, reviewer APPROVE, 1 round) | 596 passed / 1 env-failure | `96a19d14` |
-| 2026-11-27 | T1.2 | done (tester PASS, reviewer APPROVE, 1 round) | 633 passed / 1 env-failure | see git log |
+| 2026-11-27 | T1.2 | done (tester PASS, reviewer APPROVE, 1 round) | 633 passed / 1 env-failure | `94dac6b8` |
+| 2026-11-27 | T1.3 | done (tester PASS, reviewer APPROVE, 1 round) | 648 passed / 1 env-failure | see git log |

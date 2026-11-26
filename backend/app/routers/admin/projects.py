@@ -18,6 +18,7 @@ from ...schemas.admin.projects import (
     AdminProjectListResponse,
 )
 from ...services import admin_analytics_service, project_deletion_service, wallet_service
+from ...services.project_display import project_display_source
 
 router = APIRouter()
 
@@ -53,6 +54,7 @@ def list_projects(
             AdminProjectListItem(
                 project_id=str(item.project_id),
                 source_url=item.source_url,
+                kind=item.kind,
                 status=item.status,
                 owner_email=item.owner_email,
                 tier=item.tier,
@@ -118,7 +120,8 @@ def get_project_detail(project_id: str, db: Session = Depends(get_db)) -> AdminP
 
     return AdminProjectDetailResponse(
         project_id=str(project.id),
-        source_url=project.source_url,
+        source_url=project_display_source(project, blueprint.site_name if blueprint is not None else None),
+        kind=project.kind,
         status=project.status,
         rejection_reason=project.rejection_reason,
         owner_email=owner.email,
