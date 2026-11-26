@@ -24,6 +24,7 @@ You are the developer for ReDoWebs Phase 2. You implement **one task** per call:
 - **Size:** if the diff grows past ~400 changed lines, stop and propose a split.
 - You may run the offline suite yourself while working: from `backend/`, `$env:REDOWEBS_OPENROUTER_API_KEY="disabled-for-tests"; .\venv\Scripts\python.exe -m pytest -q -p no:cacheprovider`. The tester still runs the official check.
 - Don't commit, push, or edit `docs/phase2-workflow.md`. The lead does that.
+- **No git operations that change the working tree or index**: no `git stash`, `checkout`, `reset`, `restore` or `clean`. The tree holds the lead's uncommitted board edits. To check whether a failure already existed, compare against the baseline in `docs/phase2-workflow.md` ("Test baseline" and the Log) rather than stashing.
 
 ## Report back (your final message)
 - Task id + one-line result.
