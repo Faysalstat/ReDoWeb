@@ -6,7 +6,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, exists, func, or_, select
 from sqlalchemy.orm import Session
 
 from ..models import Blueprint, CreditWallet, GenerationJob, Project, Purchase, TokenUsageLog, User
@@ -118,6 +118,23 @@ class ProjectListPage:
     total: int
 
 
+def _search_filter(search: str | None) -> ColumnElement[bool] | None:
+    """WHERE clause for the admin project search, or None for no search.
+    Matches the source URL, OR the current blueprint's site_name (so
+    new-site projects with no URL are findable by name). EXISTS, not a join,
+    so a project is never counted or listed twice. Like the original URL-only
+    search, the term is not escaped: `%`/`_` keep their ILIKE meaning."""
+    if not search:
+        return None
+    pattern = f"%{search}%"
+    site_name_match = exists().where(
+        Blueprint.project_id == Project.id,
+        Blueprint.is_current.is_(True),
+        Blueprint.site_name.ilike(pattern),
+    )
+    return or_(Project.source_url.ilike(pattern), site_name_match)
+
+
 def list_projects(
     db: Session,
     *,
@@ -138,8 +155,9 @@ def list_projects(
     query = select(Project, User.email).join(User, Project.user_id == User.id)
     if status:
         query = query.where(Project.status == status)
-    if search:
-        query = query.where(Project.source_url.ilike(f"%{search}%"))
+    search_clause = _search_filter(search)
+    if search_clause is not None:
+        query = query.where(search_clause)
     if user_id:
         query = query.where(Project.user_id == user_id)
 
