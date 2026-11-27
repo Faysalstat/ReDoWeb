@@ -48,7 +48,9 @@ and cannot write into them either).
 """
 
 import json
+import logging
 import re
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -70,6 +72,8 @@ from .blueprint_schema import (
 from .errors import OpenRouterError
 from .font_library import DEFAULT_BODY_FONT, DEFAULT_HEADING_FONT, font_list_text, normalize_font
 from .openrouter_client import vision_json_chat
+
+logger = logging.getLogger(__name__)
 
 META_REVIEW_SYSTEM_PROMPT = (
     "You are a brand analyst reviewing a scraped website's brand fields. "
@@ -171,6 +175,58 @@ CONTENT_REVIEW_SYSTEM_PROMPT = (
     "images) in your response -- they are not reviewed by you, omit them "
     "entirely."
 )
+
+# Phase 2 (FR-P2-13): the Call B variant for a brand-new site built from the
+# wizard brief (projects.kind == "new"). Selected only by
+# review_blueprint(source_kind="new"); the redesign prompt above is never
+# edited (pinned in tests/test_redesign_pins.py). The JSON shape asked for is
+# identical, so _merge_content_review works unchanged.
+CONTENT_SYSTEM_PROMPT_FROM_BRIEF = (
+    "You are a copywriter drafting one page of a brand-new website for a "
+    "small business. There is no existing website: the only source of facts "
+    "is the business owner's own brief (business name, what they do, who "
+    "they serve, their services, and any contact details they chose to "
+    "give), shown to you below together with this page's current draft "
+    "sections as JSON.\n\n"
+    "You may write fresh, clear marketing copy for hero, about, "
+    "services_features and cta_section, built ONLY from facts stated in the "
+    "brief. Rephrasing, ordering and a warm, persuasive tone are fine; new "
+    "facts are not. Keep each services_features item tied to a service the "
+    "brief actually names -- do not add services the brief does not list.\n\n"
+    "Absolute rule: never invent or imply testimonials/customer quotes, "
+    "statistics or any numbers, prices or price ranges, discounts, "
+    "guarantees or warranties, awards/certifications/licences/insurance, "
+    "team member names, contact details (email/phone/address), opening "
+    "hours, years in business or founding dates, response or delivery "
+    "times, or locations/service areas -- unless that exact fact is in the "
+    "brief. If the brief does not give a fact, leave it out; do not write "
+    "placeholder text for it.\n\n"
+    "FAQ: include a question only when its answer simply restates facts the "
+    "owner gave in the brief. Do not answer with anything the brief does not "
+    "say (no promises about prices, times, free offers, guarantees or "
+    "policies). If the brief has no facts that answer a real customer "
+    'question, return "faq": [].\n\n'
+    "additional_sections: you may rewrite an existing entry's title/body/"
+    "items using brief facts only, but you must NEVER add a new entry. Every "
+    "entry you return must reuse one of the exact `key` values you were "
+    "shown; any entry with a key you invented yourself will be discarded.\n\n"
+    "Respond with ONLY a JSON object (no prose, no markdown fences) with "
+    "exactly these six keys, matching the input shape:\n"
+    '{"hero": {"headline": string, "subheadline": string, "cta_text": '
+    'string, "cta_href": string}, "about": {"heading": string, "body": '
+    'string}, "services_features": [{"title": string, "description": '
+    'string}], "faq": [{"question": string, "answer": string}], '
+    '"cta_section": {"heading": string, "body": string, "cta_text": '
+    'string, "cta_href": string}, "additional_sections": [{"key": string, '
+    '"title": string, "body": string, "items": [string]}]}\n'
+    "Do not include image fields (background_image, image, icon_image, "
+    "images) in your response -- they are not written by you, omit them "
+    "entirely."
+)
+
+SOURCE_KIND_REDESIGN = "redesign"
+SOURCE_KIND_NEW = "new"
+_SOURCE_KINDS = (SOURCE_KIND_REDESIGN, SOURCE_KIND_NEW)
 
 GAP_CHECK_SYSTEM_PROMPT = (
     "You are a completeness auditor comparing a website page's full visible "
@@ -411,6 +467,8 @@ def review_blueprint(
     page_indices: list[int] | None = None,
     include_meta: bool = True,
     available_categories: list[str] | None = None,
+    source_kind: str = SOURCE_KIND_REDESIGN,
+    brief_text: str | None = None,
 ) -> tuple[BlueprintDocument, dict]:
     """`model` overrides the OpenRouter model id used for all three call
     types below (real callers resolve it once from the DB-backed
@@ -439,7 +497,21 @@ def review_blueprint(
     site_category guess but nothing downstream constrains or explains it,
     and tasks_generate.py's category filter treats any unrecognized value
     as a no-op anyway.
+
+    `source_kind` (Phase 2, FR-P2-13) picks the Call B prompt: "redesign"
+    (default -- every existing caller, byte-identical behaviour) uses
+    CONTENT_REVIEW_SYSTEM_PROMPT; "new" (a site built from the wizard
+    brief) uses CONTENT_SYSTEM_PROMPT_FROM_BRIEF, puts `brief_text` into the
+    content call's user message, and runs enforce_faq_from_brief() on each
+    page's merged FAQ. `brief_text` is required for "new" and ignored for
+    "redesign". Call A and Call C are the same for both kinds (Call C finds
+    no crawled HTML for a new site and returns nothing).
     """
+    if source_kind not in _SOURCE_KINDS:
+        raise ValueError(f"unknown source_kind {source_kind!r}; expected one of {_SOURCE_KINDS}")
+    if source_kind == SOURCE_KIND_NEW and not (brief_text or "").strip():
+        raise ValueError("brief_text is required when source_kind == 'new'")
+
     blueprint = scraped.model_copy(deep=True)
     total_usage = {"prompt_tokens": 0, "completion_tokens": 0}
 
@@ -464,9 +536,15 @@ def review_blueprint(
             if include_meta
             else None
         )
-        content_futures = [
-            submit_with_context(executor, _review_page, scraped.pages[i], scraped, i, model) for i in target_indices
-        ]
+        if source_kind == SOURCE_KIND_NEW:
+            content_futures = [
+                submit_with_context(executor, _review_page_from_brief, scraped.pages[i], scraped, i, brief_text, model)
+                for i in target_indices
+            ]
+        else:
+            content_futures = [
+                submit_with_context(executor, _review_page, scraped.pages[i], scraped, i, model) for i in target_indices
+            ]
         gap_futures = [
             submit_with_context(
                 executor,
@@ -568,11 +646,8 @@ def _build_site_digest(scraped: BlueprintDocument, exclude_index: int) -> str:
     return "\n\n".join(blocks) or "(single-page site, no other pages)"
 
 
-def _review_page(
-    page: PageBlueprint, scraped: BlueprintDocument, index: int, model: str | None = None
-) -> tuple[PageSections, dict]:
-    original = page.sections
-    request_payload = {
+def _content_request_payload(original: PageSections) -> dict:
+    return {
         "hero": original.hero.model_dump(exclude={"background_image"}),
         "about": original.about.model_dump(exclude={"image"}),
         "services_features": [item.model_dump(exclude={"icon_image"}) for item in original.services_features],
@@ -582,6 +657,13 @@ def _review_page(
             section.model_dump(exclude={"images"}) for section in original.additional_sections
         ],
     }
+
+
+def _review_page(
+    page: PageBlueprint, scraped: BlueprintDocument, index: int, model: str | None = None
+) -> tuple[PageSections, dict]:
+    original = page.sections
+    request_payload = _content_request_payload(original)
     digest = _build_site_digest(scraped, exclude_index=index)
     user_text = (
         f"This page's current sections:\n{json.dumps(request_payload, indent=2)}\n\n"
@@ -596,6 +678,151 @@ def _review_page(
         return original, {}
 
     return _merge_content_review(original, result), usage
+
+
+def _review_page_from_brief(
+    page: PageBlueprint, scraped: BlueprintDocument, index: int, brief_text: str, model: str | None = None
+) -> tuple[PageSections, dict]:
+    """Call B for source_kind == "new": same payload and the same
+    code-enforced merge as _review_page, but the from-brief prompt, the
+    owner's brief as the fact source, and the FAQ guard after the merge.
+    On a failed call the draft sections are kept, also FAQ-guarded."""
+    original = page.sections
+    request_payload = _content_request_payload(original)
+    digest = _build_site_digest(scraped, exclude_index=index)
+    user_text = (
+        f"Business owner's brief (the ONLY source of facts):\n{brief_text.strip()}\n\n"
+        f"This page's current draft sections:\n{json.dumps(request_payload, indent=2)}\n\n"
+        f"Other pages of the new site (structure only):\n{digest}"
+    )
+
+    try:
+        result, usage = vision_json_chat(CONTENT_SYSTEM_PROMPT_FROM_BRIEF, user_text, [], model=model)
+    except OpenRouterError as exc:
+        logger.warning(
+            "From-brief content call failed for page %d; keeping the draft sections",
+            index,
+            extra={"event": "blueprint_review.brief_call_failed", "page_index": index, "error": str(exc)[:300]},
+        )
+        merged, usage = original.model_copy(deep=True), {}
+    else:
+        merged = _merge_content_review(original, result)
+
+    kept = enforce_faq_from_brief(merged.faq, brief_text)
+    if len(kept) != len(merged.faq):
+        logger.info(
+            "FAQ guard dropped %d of %d FAQ items on %s",
+            len(merged.faq) - len(kept),
+            len(merged.faq),
+            page.page_url,
+            extra={"event": "blueprint_review.faq_guard_dropped"},
+        )
+    merged.faq = kept
+    return merged, usage
+
+
+# --- FAQ guard for from-brief sites (FR-P2-13) -------------------------------
+#
+# A deliberately crude, conservative heuristic (dropping a good FAQ is fine;
+# keeping a fabricated one is not). An FAQ item is dropped when its question
+# or answer contains a "claim token" that the owner's brief does not also
+# contain. Claim tokens are:
+#   - any number written in digits (compared with separators removed, so
+#     "1,000" in the brief supports "1000"), or a spelled-out number;
+#   - currency / percent / "#" symbols;
+#   - claim and time words. Real prefix stems ("guarant" catches
+#     guarantee/guaranteed, "certif" catches certified/certification) are
+#     matched from a word start; words whose prefix would catch honest
+#     words are word-bounded instead (`fees?` not "fee" -> feel/feedback,
+#     `free` not freedom, `costs?` not costume, `best` not bestseller,
+#     `open` not opener/open-minded, `founded` not foundation). Multi-word
+#     phrases ("same day", "money back") match with a space or a hyphen.
+#     "experience" is deliberately not a claim word ("customer experience"
+#     is ordinary copy); "10 years of experience" is still caught by
+#     "year" plus the number.
+# Both texts are normalised the same way (NFKC, lowercase, every Unicode
+# dash to "-", slashes to spaces, whitespace collapsed via
+# _normalize_whitespace) before a supporting occurrence in the brief is
+# looked for. Matching is lexical, not semantic: "free" in the brief also
+# supports "free delivery" -- the prompt is the first line of defence; this
+# only catches the clear cases.
+
+_PREFIX_STEMS = (
+    # guarantees, policies, offers
+    "guarant", "warrant", "refund", "discount", "promo", "coupon", "cheap", "lowest",
+    "afford", "price", "pricing",
+    # credentials and superlatives
+    "certif", "licens", "insur", "accredit", "bonded", "award", "leading", "rated",
+    "fastest", "trusted", "unbeatable",
+    # time in business, hours, durations
+    "year", "establish", "decade", "hour", "minute", "overnight", "weekend", "week", "month",
+)
+# label -> regex (applied to normalised text).
+_BOUNDED_WORDS = {
+    "fee": r"\bfees?\b",
+    "free": r"\bfree\b",
+    "cost": r"\bcosts?\b",
+    "best": r"\bbest\b",
+    "open": r"\bopen\b(?!-)",  # "open-minded" is not an opening-hours claim
+    "founded": r"\bfounded\b",
+    "since": r"\bsince\b",
+}
+_PHRASES = ("money back", "top rated", "number one", "no obligation", "same day", "next day", "around the clock")
+_FAQ_SPELLED_NUMBERS = (
+    "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+    "eleven", "twelve", "fifteen", "twenty", "thirty", "forty", "fifty", "hundred",
+    "thousand", "million", "dozen", "half",
+)
+# $ EUR GBP JPY INR % # (built with chr() to keep this file ASCII)
+_FAQ_CLAIM_SYMBOLS = ("$", chr(0x20AC), chr(0x00A3), chr(0x00A5), chr(0x20B9), "%", "#")
+_DIGIT_NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)*")
+_CLAIM_WORD_PATTERNS = (
+    tuple((stem, re.compile(r"\b" + re.escape(stem))) for stem in _PREFIX_STEMS)
+    + tuple((label, re.compile(pattern)) for label, pattern in _BOUNDED_WORDS.items())
+    + tuple(
+        (phrase, re.compile(r"\b" + r"[ -]".join(re.escape(word) for word in phrase.split()) + r"\b"))
+        for phrase in _PHRASES
+    )
+    + tuple((word, re.compile(r"\b" + word + r"\b")) for word in _FAQ_SPELLED_NUMBERS)
+)
+_DASHES_RE = re.compile("[" + "".join(chr(code) for code in range(0x2010, 0x2016)) + "]")
+
+
+def _normalize_claim_text(text: str) -> str:
+    text = unicodedata.normalize("NFKC", text or "").lower()
+    text = _DASHES_RE.sub("-", text).replace("/", " ")
+    return _normalize_whitespace(text)
+
+
+def _digit_numbers(normalized_text: str) -> set[str]:
+    return {re.sub(r"[.,]", "", match) for match in _DIGIT_NUMBER_RE.findall(normalized_text)}
+
+
+def _claim_tokens(normalized_text: str) -> set[str]:
+    tokens = {f"num:{number}" for number in _digit_numbers(normalized_text)}
+    tokens |= {f"sym:{symbol}" for symbol in _FAQ_CLAIM_SYMBOLS if symbol in normalized_text}
+    tokens |= {f"word:{label}" for label, pattern in _CLAIM_WORD_PATTERNS if pattern.search(normalized_text)}
+    return tokens
+
+
+def _faq_field(item, name: str) -> str:
+    value = item.get(name, "") if isinstance(item, dict) else getattr(item, name, "")
+    return value if isinstance(value, str) else ""
+
+
+def enforce_faq_from_brief(faq: list, brief_text: str) -> list:
+    """Post-merge FAQ filter for source_kind == "new" only (never run for a
+    redesign). Keeps an item only if every claim token in its question and
+    answer (see the heuristic notes above) also appears in `brief_text`.
+    Items are returned unchanged and in order; works on FaqItem objects or
+    plain dicts. An empty list stays empty."""
+    brief_tokens = _claim_tokens(_normalize_claim_text(brief_text))
+    kept = []
+    for item in faq:
+        text = _normalize_claim_text(f"{_faq_field(item, 'question')} {_faq_field(item, 'answer')}")
+        if _claim_tokens(text) <= brief_tokens:
+            kept.append(item)
+    return kept
 
 
 def _merge_content_review(original: PageSections, result: dict) -> PageSections:

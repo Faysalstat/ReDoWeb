@@ -107,7 +107,7 @@ Status values: `todo` · `in_progress` · `done` · `blocked (reason)` · `user_
 |---|---|---|---|---|
 | T4.0 | **Pin first (no behaviour change):** tests that freeze `site_generator.TECH_CONSTRAINTS`, the Call B content prompt, `render_design_md_compat` output for an existing fixture, the `/projects` + `/with-brand-assets` responses and enqueued payloads, and `latest_page_count` with a snapshot | — | done | Pins pass on the current code |
 | T4.1 | `ai/brief_blueprint.py`: `STYLE_CARDS`, `build_scraped_document`, `build_metadata_stub` | T3.3 | done | Mapping tests (page URLs, nav, color fallback chain, category) |
-| T4.2 | `blueprint_review`: the `source_kind` kwarg, the `CONTENT_SYSTEM_PROMPT_FROM_BRIEF` constant, the `enforce_faq_from_brief` guard | T4.0 | todo | Default prompt unchanged (pin); fabricated FAQ dropped |
+| T4.2 | `blueprint_review`: the `source_kind` kwarg, the `CONTENT_SYSTEM_PROMPT_FROM_BRIEF` constant, the `enforce_faq_from_brief` guard | T4.0 | done | Default prompt unchanged (pin); fabricated FAQ dropped. Minor guard gaps left for T9 hardening: strip U+00AD and zero-width characters, map U+2212 in `_normalize_claim_text`, add "moneyback". T4.6 should cap the `brief_text` length |
 | T4.3 | `site_generator`: `TECH_CONSTRAINTS_NEW_SITE` + the dark-logo branch | T4.0 | todo | Redesign pin unchanged; `kind == "new"` selects the variant. From the T4.1 review: the new-site constraints should tell the model the page URLs are internal placeholders and that it must never write `example.invalid` into canonical or og:url (the preview skips the SEO finalize pass) |
 | T4.4 | `cost_estimation_service`: `extra_fixed_usd` | — | todo | Default 0 keeps the old result |
 | T4.5 | `tier_actions_service.latest_page_count`: blueprint fallback for `kind == "new"` only | T4.0, T1.1 | todo | Pin + new-site test |
@@ -179,4 +179,5 @@ T2.2, T2.5, T3.2, T4.0 and T4.4 don't depend on the M0 trial, and neither does a
 | 2026-11-27 | T3.2 | done (tester PASS ×2, reviewer CHANGES → APPROVE, 2 rounds: fixed false positives on repair shops, resellers and names) | 820 passed / 1 env-failure | `e6fc9eff` |
 | 2026-11-27 | T3.3 | done (tester PASS ×2, reviewer CHANGES → APPROVE, 2 rounds: upload rate limit, hide pre-reset batches, JSONB hook moved to conftest). ~865 non-test lines, accepted as one task | 856 passed / 1 env-failure | `1582cdf5` |
 | 2026-11-27 | T4.0 | done (tester PASS ×2, reviewer APPROVE ×2; the extra pins the reviewer asked for were added in the same task) | 880 passed / 1 env-failure | `1c5ab5fb` |
-| 2026-11-27 | T4.1 | done (tester PASS, reviewer APPROVE, 1 round) | 917 passed / 1 env-failure | see git log |
+| 2026-11-27 | T4.1 | done (tester PASS, reviewer APPROVE, 1 round) | 917 passed / 1 env-failure | `cbb562ab` |
+| 2026-11-27 | T4.2 | done (tester PASS ×2, reviewer APPROVE ×2; word-bounded stems and fallback logging added after the first review) | 963 passed / 1 env-failure | see git log |
