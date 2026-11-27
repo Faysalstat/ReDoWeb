@@ -30,6 +30,13 @@ export class AdminProjectsListComponent implements OnInit {
   readonly total = signal(0);
   readonly page = signal(1);
   readonly search = signal('');
+  /** '' = all types. */
+  readonly kind = signal('');
+  readonly kindFilters: { value: string; label: string }[] = [
+    { value: '', label: 'All' },
+    { value: 'redesign', label: 'Redesign' },
+    { value: 'new', label: 'New site' },
+  ];
   readonly loading = signal(true);
   readonly errorMessage = signal('');
 
@@ -51,8 +58,22 @@ export class AdminProjectsListComponent implements OnInit {
     return tier ? (TIER_BADGE_VARIANT[tier] ?? 'muted') : 'muted';
   }
 
+  kindLabel(kind: string | undefined): string {
+    return kind === 'new' ? 'New site' : 'Redesign';
+  }
+
+  kindBadgeVariant(kind: string | undefined): BadgeVariant {
+    return kind === 'new' ? 'success' : 'muted';
+  }
+
   onSearchChange(value: string): void {
     this.search.set(value);
+    this.page.set(1);
+    this.load();
+  }
+
+  onKindChange(value: string): void {
+    this.kind.set(value);
     this.page.set(1);
     this.load();
   }
@@ -73,7 +94,13 @@ export class AdminProjectsListComponent implements OnInit {
     this.loading.set(true);
     this.errorMessage.set('');
     this.api
-      .listProjects({ search: this.search() || undefined, userId: this.userId, page: this.page(), pageSize: this.pageSize })
+      .listProjects({
+        search: this.search() || undefined,
+        userId: this.userId,
+        kind: this.kind() || undefined,
+        page: this.page(),
+        pageSize: this.pageSize,
+      })
       .subscribe({
         next: (res) => {
           this.projects.set(res.items);

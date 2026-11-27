@@ -135,6 +135,14 @@ def _search_filter(search: str | None) -> ColumnElement[bool] | None:
     return or_(Project.source_url.ilike(pattern), site_name_match)
 
 
+def _kind_filter(kind: str | None) -> ColumnElement[bool] | None:
+    """WHERE clause for the admin project-type filter ("redesign" / "new"),
+    or None for no filter. The router validates the value."""
+    if not kind:
+        return None
+    return Project.kind == kind
+
+
 def list_projects(
     db: Session,
     *,
@@ -142,6 +150,7 @@ def list_projects(
     tier: str | None = None,
     search: str | None = None,
     user_id: uuid.UUID | None = None,
+    kind: str | None = None,
     page: int = 1,
     page_size: int = 25,
 ) -> ProjectListPage:
@@ -160,6 +169,9 @@ def list_projects(
         query = query.where(search_clause)
     if user_id:
         query = query.where(Project.user_id == user_id)
+    kind_clause = _kind_filter(kind)
+    if kind_clause is not None:
+        query = query.where(kind_clause)
 
     if tier:
         # Only projects whose most recent generation job used this tier.

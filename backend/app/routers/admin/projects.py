@@ -1,4 +1,5 @@
 import uuid
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
@@ -36,6 +37,7 @@ def list_projects(
     tier: str | None = None,
     search: str | None = None,
     user_id: str | None = None,
+    kind: Literal["redesign", "new"] | None = None,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=25, ge=1, le=100),
     db: Session = Depends(get_db),
@@ -46,6 +48,7 @@ def list_projects(
         tier=tier,
         search=search,
         user_id=uuid.UUID(user_id) if user_id else None,
+        kind=kind,
         page=page,
         page_size=page_size,
     )

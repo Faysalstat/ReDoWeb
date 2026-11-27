@@ -70,6 +70,7 @@ export class AdminApiService {
     tier?: string;
     search?: string;
     userId?: string;
+    kind?: string;
     page?: number;
     pageSize?: number;
   }): Observable<AdminProjectListResponse> {
@@ -78,6 +79,7 @@ export class AdminApiService {
     if (params.tier) query['tier'] = params.tier;
     if (params.search) query['search'] = params.search;
     if (params.userId) query['user_id'] = params.userId;
+    if (params.kind) query['kind'] = params.kind;
     query['page'] = params.page ?? 1;
     query['page_size'] = params.pageSize ?? 25;
     return this.http.get<AdminProjectListResponse>(`${ADMIN_BASE}/projects`, { params: query });

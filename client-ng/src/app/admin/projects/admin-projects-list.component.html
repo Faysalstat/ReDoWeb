@@ -6,16 +6,26 @@
     </div>
   </div>
 
-  <div class="field" style="max-width: 320px; margin-top: var(--space-4)">
-    <label for="project-search">Search by URL</label>
-    <input
-      id="project-search"
-      class="input"
-      type="text"
-      placeholder="example.com"
-      [value]="search()"
-      (input)="onSearchChange($any($event.target).value)"
-    />
+  <div class="row" style="gap: var(--space-4); align-items: flex-end; margin-top: var(--space-4)">
+    <div class="field" style="max-width: 320px">
+      <label for="project-search">Search by URL</label>
+      <input
+        id="project-search"
+        class="input"
+        type="text"
+        placeholder="example.com"
+        [value]="search()"
+        (input)="onSearchChange($any($event.target).value)"
+      />
+    </div>
+    <div class="field">
+      <label for="project-kind">Type</label>
+      <select id="project-kind" class="input" [value]="kind()" (change)="onKindChange($any($event.target).value)">
+        @for (k of kindFilters; track k.value) {
+          <option [value]="k.value" [selected]="k.value === kind()">{{ k.label }}</option>
+        }
+      </select>
+    </div>
   </div>
 
   @if (loading()) {
@@ -29,6 +39,7 @@
       <thead>
         <tr>
           <th>Site</th>
+          <th>Type</th>
           <th>Owner</th>
           <th>Tier</th>
           <th>Status</th>
@@ -39,6 +50,9 @@
         @for (project of projects(); track project.project_id) {
           <tr>
             <td><a [routerLink]="['/admin/projects', project.project_id]" [title]="project.source_url">{{ project.source_url }}</a></td>
+            <td>
+              <app-badge [variant]="kindBadgeVariant(project.kind)">{{ kindLabel(project.kind) }}</app-badge>
+            </td>
             <td>{{ project.owner_email }}</td>
             <td>
               @if (project.tier) {
@@ -54,7 +68,7 @@
             <td>{{ project.created_at | date: 'medium' }}</td>
           </tr>
         } @empty {
-          <tr><td colspan="5">No projects found.</td></tr>
+          <tr><td colspan="6">No projects found.</td></tr>
         }
       </tbody>
     </table>

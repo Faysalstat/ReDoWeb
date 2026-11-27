@@ -22,9 +22,13 @@ export interface AdminOverviewResponse {
 
 // -- Projects (cross-user browse + detail) ----------------------------------
 
+/** "redesign" (from a URL) or "new" (built from scratch). */
+export type AdminProjectKind = 'redesign' | 'new';
+
 export interface AdminProjectListItem {
   project_id: string;
   source_url: string;
+  kind?: AdminProjectKind;
   status: string;
   owner_email: string;
   tier: string | null;
@@ -76,6 +80,7 @@ export interface AdminGenerationJobSummary {
 export interface AdminProjectDetailResponse {
   project_id: string;
   source_url: string;
+  kind?: AdminProjectKind;
   status: string;
   rejection_reason: string | null;
   owner_email: string;

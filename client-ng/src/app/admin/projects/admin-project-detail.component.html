@@ -10,7 +10,8 @@
   } @else if (detail(); as d) {
     <h1 class="display display--sm" style="margin-top: var(--space-2)" [title]="d.source_url">{{ d.source_url }}</h1>
     <p class="sub">
-      Owner <a [routerLink]="['/admin/users', d.owner_id]">{{ d.owner_email }}</a>
+      <app-badge [variant]="d.kind === 'new' ? 'success' : 'muted'">{{ d.kind === 'new' ? 'New site' : 'Redesign' }}</app-badge>
+      · Owner <a [routerLink]="['/admin/users', d.owner_id]">{{ d.owner_email }}</a>
       · Status {{ d.status }}
       @if (d.rejection_reason) {
         · {{ d.rejection_reason }}
