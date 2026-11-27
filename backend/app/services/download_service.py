@@ -2,9 +2,11 @@ import fnmatch
 import os
 import uuid
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 
 from ..config import get_settings
+from .new_site_zip import prepare_new_site_zip
 
 # Internal artifacts that live in the generated output folder but aren't
 # part of the user's site: the agent loop's per-iteration debug traces and
@@ -23,20 +25,45 @@ def is_excluded(name: str) -> bool:
     return any(fnmatch.fnmatch(name, pattern) for pattern in EXCLUDED_NAME_PATTERNS)
 
 
-def write_site_zip(output_dir: Path, archive_path: Path, excluded_dirs: tuple[str, ...] = ()) -> Path:
+def write_site_zip(
+    output_dir: Path,
+    archive_path: Path,
+    excluded_dirs: tuple[str, ...] = (),
+    *,
+    transform: Callable[[str, bytes], bytes] | None = None,
+    extra_files: dict[str, bytes] | None = None,
+) -> Path:
     """Zips `output_dir` into `archive_path`, skipping internal artifacts and
     any top-level subdirectory named in `excluded_dirs`. Written to a temp
     file then atomically renamed, so two concurrent downloads of the same
-    tier never serve a half-written archive."""
+    tier never serve a half-written archive.
+
+    New sites only (new_site_zip): `transform(rel_path, bytes)` may change
+    a file's bytes in the archive (never on disk), and `extra_files` adds
+    archive entries -- a name already taken by a real file is skipped.
+    Without them (every redesign) the archive is built exactly as before."""
     tmp_path = archive_path.with_name(f".{archive_path.name}.{uuid.uuid4().hex}.tmp")
     try:
         with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            written = set()
             for path in sorted(output_dir.rglob("*")):
                 rel = path.relative_to(output_dir)
                 if len(rel.parts) > 1 and rel.parts[0] in excluded_dirs:
                     continue
                 if path.is_file() and not is_excluded(path.name):
-                    archive.write(path, rel.as_posix())
+                    if transform is None:
+                        archive.write(path, rel.as_posix())
+                    else:
+                        data = path.read_bytes()
+                        new_data = transform(rel.as_posix(), data)
+                        if new_data is data:
+                            archive.write(path, rel.as_posix())
+                        else:
+                            archive.writestr(rel.as_posix(), new_data, compress_type=zipfile.ZIP_DEFLATED)
+                    written.add(rel.as_posix())
+            for name, data in (extra_files or {}).items():
+                if name not in written:
+                    archive.writestr(name, data, compress_type=zipfile.ZIP_DEFLATED)
         os.replace(tmp_path, archive_path)
     finally:
         if tmp_path.exists():
@@ -55,4 +82,14 @@ def build_download_zip(project_id: str, tier_key: str, output_storage_path: str)
     output_dir = project_root / output_storage_path
     downloads_dir = project_root / "downloads"
     downloads_dir.mkdir(parents=True, exist_ok=True)
-    return write_site_zip(output_dir, downloads_dir / f"{tier_key}.zip", excluded_dirs=NESTED_OUTPUT_DIRS)
+    # None for a redesign -> the archive is built exactly as before. For a
+    # new site the extras are recomputed on every call, like the rest of the
+    # ZIP, so a changed blueprint.json or brand logo is never served stale.
+    new_site = prepare_new_site_zip(project_root, output_dir)
+    return write_site_zip(
+        output_dir,
+        downloads_dir / f"{tier_key}.zip",
+        excluded_dirs=NESTED_OUTPUT_DIRS,
+        transform=new_site.transform if new_site else None,
+        extra_files=new_site.extra_files if new_site else None,
+    )

@@ -1,0 +1,238 @@
+"""Extra ZIP contents for new-site projects (metadata.json kind == "new";
+PRD-phase2 FR-P2-19, §6 points 1-3). A redesign gets None from
+`prepare_new_site_zip`, so its ZIP is built exactly as before.
+
+For a new site the ZIP gets:
+- REPLACE-BEFORE-LAUNCH.md: every placeholder contact value and empty box,
+  by page and section. Always included for a new site (FR-P2-19 says every
+  new-site ZIP has it); with nothing to replace it says so.
+- brand/logo.png, brand/logo-light.png, brand/logo-dark.png,
+  brand/logo-full.png and favicon.png / favicon-32.png / favicon-48.png /
+  apple-touch-icon.png at the root -- only when a brand logo file exists.
+  Any image failure is logged and the brand files are left out; the
+  download itself never fails because of them.
+- In every .html copy: tel:/mailto: links to a placeholder value are
+  unwrapped (placeholder_links, same rule as the SEO pass), and icon links
+  to the favicons are added to a top-level page that has no icon link yet.
+- SEO-NEXT-STEPS.md (SEO output only) gets a pointer to the checklist.
+
+Files on disk are never modified: only the bytes written into the archive.
+Existing files in the output always win over an extra file of the same name.
+"""
+
+import json
+import logging
+import re
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+
+from bs4 import BeautifulSoup
+
+from ..ai import image_postprocess
+from ..ai.blueprint_schema import BlueprintDocument
+from ..ai.placeholder_links import (
+    blueprint_facts,
+    blueprint_has_placeholders,
+    placeholder_contact_values,
+    unlink_placeholder_contacts,
+)
+from . import brand_assets_service
+
+logger = logging.getLogger(__name__)
+
+CHECKLIST_NAME = "REPLACE-BEFORE-LAUNCH.md"
+SEO_NEXT_STEPS_NAME = "SEO-NEXT-STEPS.md"
+SEO_NEXT_STEPS_POINTER = (
+    "\n## Before you launch\n\n"
+    f"This site still has sample content. `{CHECKLIST_NAME}` lists every sample\n"
+    "contact detail and empty box, page by page. Replace them before you publish.\n"
+)
+FAVICON_LINKS = (
+    '<link rel="icon" type="image/png" href="favicon.png">'
+    '<link rel="apple-touch-icon" href="apple-touch-icon.png">'
+)
+_ICON_LINK_RE = re.compile(r"<link\b[^>]*\brel\s*=\s*[\"']?[^\"'>]*icon", re.IGNORECASE)
+_HEAD_CLOSE_RE = re.compile(r"</head\s*>", re.IGNORECASE)
+
+_CONTACT_FIELD_LABELS = {"address": "Address", "email": "Email", "phone": "Phone", "hours": "Opening hours", "map": "Map"}
+_BOX_SECTIONS = (("testimonials", "Testimonials"), ("pricing", "Pricing"), ("team", "Team"))
+
+
+@dataclass
+class NewSiteZip:
+    transform: Callable[[str, bytes], bytes]
+    extra_files: dict[str, bytes] = field(default_factory=dict)
+
+
+def is_new_site(project_root: Path) -> bool:
+    try:
+        metadata = json.loads((project_root / "metadata.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(metadata, dict) and metadata.get("kind") == "new"
+
+
+def _load_blueprint(project_root: Path) -> BlueprintDocument | None:
+    path = project_root / "blueprint" / "blueprint.json"
+    try:
+        return BlueprintDocument.model_validate(json.loads(path.read_text(encoding="utf-8")))
+    except Exception:
+        logger.warning(
+            "New-site ZIP: blueprint.json unreadable, no checklist or link cleanup",
+            extra={"event": "download.new_site_blueprint_unreadable"},
+            exc_info=True,
+        )
+        return None
+
+
+def _page_names(blueprint: BlueprintDocument) -> list[str]:
+    from ..ai.site_generator import _page_output_filenames
+
+    return _page_output_filenames([page.page_url for page in blueprint.pages])
+
+
+def render_checklist(blueprint: BlueprintDocument | None) -> str:
+    """REPLACE-BEFORE-LAUNCH.md: page -> section -> each placeholder."""
+    lines = [
+        "# Replace before launch",
+        "",
+        "Some parts of this site are sample content we added because the details",
+        "weren't given yet: obviously fake contact details and empty \"add your own\"",
+        "boxes. Replace or remove each one below before you publish the site.",
+        "Pages that aren't in this download yet appear once all pages are generated.",
+        "",
+    ]
+    found = False
+    if blueprint is not None and blueprint_has_placeholders(blueprint):
+        for page, filename in zip(blueprint.pages, _page_names(blueprint)):
+            entries: list[tuple[str, list[str]]] = []
+            contact = page.sections.contact
+            fields = [
+                f"- {_CONTACT_FIELD_LABELS.get(name, name)}: `{getattr(contact, name) or ''}` (sample value)"
+                for name in contact.placeholder_fields
+            ]
+            if fields:
+                entries.append(("Contact", fields))
+            for key, title in _BOX_SECTIONS:
+                boxes = [
+                    f"- Empty box: \"{item.label or 'add your own'}\""
+                    for item in getattr(page.sections, key)
+                    if getattr(item, "placeholder", False)
+                ]
+                if boxes:
+                    entries.append((title, boxes))
+            if not entries:
+                continue
+            found = True
+            lines += [f"## {filename}", ""]
+            for title, items in entries:
+                lines += [f"### {title}", "", *items, ""]
+    if not found:
+        lines += ["Nothing to replace: every contact detail came from you and there are no empty boxes.", ""]
+    return "\n".join(lines)
+
+
+def _mark(img):
+    """The logo mark with a transparent background. An opaque upload (e.g. a
+    JPEG on white) gets its flat near-white background removed first."""
+    if image_postprocess.transparency_coverage(img) == 0:
+        return image_postprocess.remove_flat_background(img)
+    return img
+
+
+def build_brand_files(project_root: Path, blueprint: BlueprintDocument | None) -> dict[str, bytes]:
+    """brand/ logo files and root favicons; {} when there is no brand logo
+    or any image step fails (logged, never raised)."""
+    from ..ai.site_generator import DARK_LOGO_ROLE
+
+    logo_rel = brand_assets_service.find(project_root, "logo")
+    if logo_rel is None:
+        return {}
+    try:
+        logo = image_postprocess.load_image((project_root / logo_rel).read_bytes())
+        mark = _mark(logo)
+        palette = []
+        site_name = ""
+        if blueprint is not None:
+            colors = blueprint.meta.colors
+            palette = [colors.primary, colors.secondary, colors.accent]
+            site_name = blueprint.meta.site_name
+        light, dark = image_postprocess.logo_variants(mark, palette)
+        dark_rel = brand_assets_service.find(project_root, DARK_LOGO_ROLE)
+        if dark_rel is not None:
+            dark = image_postprocess.load_image((project_root / dark_rel).read_bytes())
+        files = {
+            "brand/logo.png": image_postprocess.to_png_bytes(logo),
+            "brand/logo-light.png": image_postprocess.to_png_bytes(light),
+            "brand/logo-dark.png": image_postprocess.to_png_bytes(dark),
+            "brand/logo-full.png": image_postprocess.to_png_bytes(
+                image_postprocess.render_logo_full(mark, site_name, font_path=None)
+            ),
+        }
+        favicons = image_postprocess.make_favicons(mark)
+        files["favicon.png"] = favicons["favicon-48.png"]
+        files.update(favicons)
+        return files
+    except Exception:
+        logger.warning(
+            "New-site ZIP: brand image processing failed, brand files left out",
+            extra={"event": "download.new_site_brand_failed"},
+            exc_info=True,
+        )
+        return {}
+
+
+def _transform_html(text: str, placeholders: dict, facts: dict, add_icon_links: bool) -> str:
+    if placeholders["phones"] or placeholders["emails"]:
+        lowered = text.lower()
+        if "tel:" in lowered or "mailto:" in lowered:
+            soup = BeautifulSoup(text, "lxml")
+            if unlink_placeholder_contacts(soup, placeholders, facts):
+                text = str(soup)
+    if add_icon_links and not _ICON_LINK_RE.search(text):
+        match = _HEAD_CLOSE_RE.search(text)
+        if match:
+            text = text[: match.start()] + FAVICON_LINKS + text[match.start():]
+    return text
+
+
+def prepare_new_site_zip(project_root: Path, output_dir: Path) -> NewSiteZip | None:
+    """None for a redesign (or unreadable metadata.json): build the ZIP
+    exactly as before."""
+    if not is_new_site(project_root):
+        return None
+    blueprint = _load_blueprint(project_root)
+    if blueprint is not None:
+        placeholders = placeholder_contact_values(blueprint)
+        facts = blueprint_facts(blueprint)
+    else:
+        placeholders, facts = {"phones": set(), "emails": set()}, {"phones": set(), "emails": set()}
+    extra_files = {CHECKLIST_NAME: render_checklist(blueprint).encode("utf-8")}
+    brand_files = build_brand_files(project_root, blueprint)
+    extra_files.update(brand_files)
+    # Icon links only point at files that will really be in the ZIP root.
+    add_icon_links = "favicon.png" in brand_files and not (output_dir / "favicon.png").exists()
+
+    def transform(rel: str, data: bytes) -> bytes:
+        path = PurePosixPath(rel)
+        if rel == SEO_NEXT_STEPS_NAME:
+            return data + SEO_NEXT_STEPS_POINTER.encode("utf-8")
+        if path.suffix.lower() != ".html":
+            return data
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            return data
+        try:
+            new_text = _transform_html(text, placeholders, facts, add_icon_links and len(path.parts) == 1)
+        except Exception:
+            logger.warning(
+                "New-site ZIP: page cleanup failed, page shipped as-is",
+                extra={"event": "download.new_site_page_failed"},
+                exc_info=True,
+            )
+            return data
+        return data if new_text == text else new_text.encode("utf-8")
+
+    return NewSiteZip(transform=transform, extra_files=extra_files)

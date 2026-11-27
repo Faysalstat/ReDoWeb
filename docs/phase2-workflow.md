@@ -122,7 +122,7 @@ Status values: `todo` · `in_progress` · `done` · `blocked (reason)` · `user_
 | T5.2 | Mapping: obvious-fake contact values; empty testimonial/pricing/team boxes (no invented content) | T5.1, T4.1 | done | No names, quotes or prices in empty boxes |
 | T5.3 | `render_design_md_compat` placeholder lines, only when placeholders exist | T5.1 | done | Redesign `design.md` pin unchanged. From the T5.2 review (required): today the fake email/phone/address render as plain "Email: …" lines (`blueprint_legacy_compat.py:134-141`). Mark them as placeholders and tell the generator to show them as visibly sample text, **never as `mailto:`/`tel:` links**. Empty testimonial/pricing/team boxes render as visibly empty "add your own" boxes |
 | T5.4 | `seo_postprocess.blueprint_facts` skips placeholders; one-line SEO prompt note | T5.1 | done | Placeholder phone/email absent from JSON-LD after `finalize_seo`. From the T5.2 review (required): `seo_postprocess.py:244-249` builds allowed facts from `sections.contact.*` and ignores `placeholder_fields`, so fakes currently pass the no-fabrication check. Exclude listed fields, and ignore `placeholder=True` items. Optional hardening: a code guard so `cta_href` from the new-site review can't introduce a `tel:`/`mailto:` that isn't in the user's answers |
-| T5.5 | ZIP (new sites only): `REPLACE-BEFORE-LAUNCH.md`, `brand/` logo files, favicons | T5.2, T2.2 | in_progress | Redesign ZIP file list unchanged (`test_download_service.py`). From the T5.4 review (required): run the placeholder `tel:`/`mailto:` unlink (move `seo_postprocess._unlink_placeholder_contacts` and its inputs into a shared helper) on the ZIP contents for `kind == "new"`, so tiers and downloads that skipped SEO are covered too |
+| T5.5 | ZIP (new sites only): `REPLACE-BEFORE-LAUNCH.md`, `brand/` logo files, favicons | T5.2, T2.2 | done | Redesign ZIP file list unchanged (`test_download_service.py`). From the T5.4 review (required): run the placeholder `tel:`/`mailto:` unlink (move `seo_postprocess._unlink_placeholder_contacts` and its inputs into a shared helper) on the ZIP contents for `kind == "new"`, so tiers and downloads that skipped SEO are covered too |
 
 ### M6 — client-ng UI
 | ID | Task | Deps | Status | Done when |
@@ -155,7 +155,7 @@ Status values: `todo` · `in_progress` · `done` · `blocked (reason)` · `user_
 |---|---|---|---|---|
 | T9.1 | Rate limits on image-batch + new-site routes | T3.4, T4.7 | todo | Tests. **Also check `get_remote_address` behind Railway's proxy** (from the T3.3 review): if it sees the proxy IP, every user shares one bucket on every limited route. This predates Phase 2; fix it with a trusted forwarded-for key function |
 | T9.2 | `storage_cleanup_service.cleanup_expired_drafts` (new function, same daily hook) | T3.3 | todo | Unit tests; `plan_project_cleanup` untouched |
-| T9.3 | Docs: INSTALLATION (env vars), LOGGING (events), RAILWAY (`drafts/` on the volume), PROGRESS | all | todo | — |
+| T9.3 | Docs: INSTALLATION (env vars), LOGGING (events), RAILWAY (`drafts/` on the volume), PROGRESS | all | todo | Small cleanups collected from reviews: `new_site_zip.render_checklist(None)` should say the checklist "could not be generated", not "nothing to replace"; make `site_generator._page_output_filenames` public to drop the lazy-import workaround |
 | T9.4 | **USER GATE:** sign off the placeholder exception → the lead adds the Phase 2 settled-decision bullet to CLAUDE.md with the date | T9.3 | user_gate | — |
 | T9.5 | **USER GATE:** final regression: one real redesign compared against a pre-Phase-2 run; one new site; `frontend/` against the new backend | T9.4 | user_gate | — |
 
@@ -187,4 +187,5 @@ T2.2, T2.5, T3.2, T4.0 and T4.4 don't depend on the M0 trial, and neither does a
 | 2026-11-27 | T5.1 | done (tester PASS, reviewer APPROVE, 1 round) | 1006 passed / 1 env-failure | `e0a90a6a` |
 | 2026-11-27 | T5.2 | done (tester PASS, reviewer APPROVE, 1 round). Every new site's home page shows the fake contact block until the user fills it in (interview decision) | 1020 passed / 1 env-failure | `47f62798` |
 | 2026-11-27 | T5.3 | done (tester PASS, reviewer APPROVE, 1 round). Hours-only fake contact is dropped on purpose (the Contact section needs email, phone or address) | 1028 passed / 1 env-failure | `d14486f0` |
-| 2026-11-27 | T5.4 | done (tester PASS, reviewer APPROVE, 1 round) | 1042 passed / 1 env-failure | see git log |
+| 2026-11-27 | T5.4 | done (tester PASS, reviewer APPROVE, 1 round) | 1042 passed / 1 env-failure | `21d9965d` |
+| 2026-11-27 | T5.5 | done (tester PASS, reviewer APPROVE, 1 round). **M5 code complete** | 1057 passed / 1 env-failure | see git log |
