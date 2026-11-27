@@ -8,6 +8,9 @@ from ...schemas.admin.model_config import (
     AdminTierModelListResponse,
     AdminTierModelRow,
     AdminTierModelUpdateRequest,
+    AdminImageModelUpdateRequest,
+    AdminImageQcModelUpdateRequest,
+    AdminModelSettingResponse,
     AdminVisionModelResponse,
     AdminVisionModelUpdateRequest,
 )
@@ -80,4 +83,59 @@ def update_vision_model(
         effective_model_name=model_config_service.get_vision_model(db),
         updated_at=row.updated_at,
         updated_by_admin_id=str(row.updated_by_admin_id) if row.updated_by_admin_id else None,
+    )
+
+
+# --- Phase 2 image models (FR-P2-41) -----------------------------------------
+# Same ai_model_settings rows as the vision model. image_qc_model can be
+# cleared (null), which falls back to the vision model.
+
+
+def _setting_response(key: str, effective: str, db: Session) -> AdminModelSettingResponse:
+    row = db.get(AIModelSetting, key)
+    return AdminModelSettingResponse(
+        model_name=row.model_name if row is not None else None,
+        effective_model_name=effective,
+        updated_at=row.updated_at if row is not None else None,
+        updated_by_admin_id=str(row.updated_by_admin_id) if row is not None and row.updated_by_admin_id else None,
+    )
+
+
+@router.get("/model-config/image-model", response_model=AdminModelSettingResponse)
+def get_image_model(db: Session = Depends(get_db)) -> AdminModelSettingResponse:
+    return _setting_response(
+        model_config_service.IMAGE_MODEL_KEY, model_config_service.get_image_model(db), db
+    )
+
+
+@router.put("/model-config/image-model", response_model=AdminModelSettingResponse)
+def update_image_model(
+    body: AdminImageModelUpdateRequest,
+    db: Session = Depends(get_db),
+    current_admin: User = Depends(require_admin),
+) -> AdminModelSettingResponse:
+    model_config_service.set_image_model(body.model_name, current_admin.id, db)
+    db.commit()
+    return _setting_response(
+        model_config_service.IMAGE_MODEL_KEY, model_config_service.get_image_model(db), db
+    )
+
+
+@router.get("/model-config/image-qc-model", response_model=AdminModelSettingResponse)
+def get_image_qc_model(db: Session = Depends(get_db)) -> AdminModelSettingResponse:
+    return _setting_response(
+        model_config_service.IMAGE_QC_MODEL_KEY, model_config_service.get_image_qc_model(db), db
+    )
+
+
+@router.put("/model-config/image-qc-model", response_model=AdminModelSettingResponse)
+def update_image_qc_model(
+    body: AdminImageQcModelUpdateRequest,
+    db: Session = Depends(get_db),
+    current_admin: User = Depends(require_admin),
+) -> AdminModelSettingResponse:
+    model_config_service.set_image_qc_model(body.model_name, current_admin.id, db)
+    db.commit()
+    return _setting_response(
+        model_config_service.IMAGE_QC_MODEL_KEY, model_config_service.get_image_qc_model(db), db
     )

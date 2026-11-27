@@ -88,12 +88,34 @@ def set_vision_model(model_name: str, admin_id: uuid.UUID, db: Session | None = 
     VISION_MODEL_KEY. Unlike the read helpers above, a self-opened session
     (db=None) commits before closing, since a write must not be silently
     lost just because the caller didn't pass an existing session."""
+    return _set_setting(VISION_MODEL_KEY, model_name, admin_id, db)
+
+
+def set_image_model(model_name: str, admin_id: uuid.UUID, db: Session | None = None) -> AIModelSetting:
+    """Admin write path for IMAGE_MODEL_KEY, same upsert as set_vision_model."""
+    return _set_setting(IMAGE_MODEL_KEY, model_name.strip(), admin_id, db)
+
+
+def set_image_qc_model(
+    model_name: str | None, admin_id: uuid.UUID, db: Session | None = None
+) -> AIModelSetting | None:
+    """Admin write path for IMAGE_QC_MODEL_KEY. None or a blank string
+    clears the override (deletes the row), so get_image_qc_model falls
+    back to config.py and then the vision model. Returns the row, or None
+    once cleared."""
+    if model_name is None or not model_name.strip():
+        _clear_setting(IMAGE_QC_MODEL_KEY, db)
+        return None
+    return _set_setting(IMAGE_QC_MODEL_KEY, model_name.strip(), admin_id, db)
+
+
+def _set_setting(key: str, model_name: str, admin_id: uuid.UUID, db: Session | None) -> AIModelSetting:
     owns_session = db is None
     session = db if db is not None else SessionLocal()
     try:
-        row = session.get(AIModelSetting, VISION_MODEL_KEY)
+        row = session.get(AIModelSetting, key)
         if row is None:
-            row = AIModelSetting(key=VISION_MODEL_KEY, model_name=model_name, updated_by_admin_id=admin_id)
+            row = AIModelSetting(key=key, model_name=model_name, updated_by_admin_id=admin_id)
             session.add(row)
         else:
             row.model_name = model_name
@@ -102,6 +124,21 @@ def set_vision_model(model_name: str, admin_id: uuid.UUID, db: Session | None = 
         if owns_session:
             session.commit()
         return row
+    finally:
+        if owns_session:
+            session.close()
+
+
+def _clear_setting(key: str, db: Session | None) -> None:
+    owns_session = db is None
+    session = db if db is not None else SessionLocal()
+    try:
+        row = session.get(AIModelSetting, key)
+        if row is not None:
+            session.delete(row)
+            session.flush()
+        if owns_session:
+            session.commit()
     finally:
         if owns_session:
             session.close()

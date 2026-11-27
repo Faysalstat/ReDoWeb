@@ -60,5 +60,37 @@
         <span class="sub">Effective: {{ v.effective_model_name }}</span>
       </div>
     }
+
+    <h2 class="display" style="font-size: 20px; margin-top: calc(1.5 * var(--leading))">Image model</h2>
+    <p class="sub">Generates logo, hero and section images for new sites.</p>
+    @if (imageModel(); as im) {
+      <div class="row" style="gap: var(--space-2); margin-top: var(--space-3); flex-wrap: wrap">
+        <input class="input" type="text" maxlength="128" style="width: 280px" [ngModel]="imageDraft()" (ngModelChange)="imageDraft.set($event)" />
+        <button type="button" appButton variant="primary" [disabled]="savingImage()" (click)="saveImageModel()">
+          {{ savingImage() ? 'Saving…' : 'Save' }}
+        </button>
+        <span class="sub">Effective: {{ im.effective_model_name }}</span>
+      </div>
+    }
+
+    <h2 class="display" style="font-size: 20px; margin-top: calc(1.5 * var(--leading))">Image QC model</h2>
+    <p class="sub">Scores generated images. Leave blank to use the vision model.</p>
+    @if (imageQcModel(); as qc) {
+      <div class="row" style="gap: var(--space-2); margin-top: var(--space-3); flex-wrap: wrap">
+        <input
+          class="input"
+          type="text"
+          placeholder="leave blank to use the vision model"
+          maxlength="128"
+          style="width: 280px"
+          [ngModel]="imageQcDraft()"
+          (ngModelChange)="imageQcDraft.set($event)"
+        />
+        <button type="button" appButton variant="primary" [disabled]="savingImageQc()" (click)="saveImageQcModel()">
+          {{ savingImageQc() ? 'Saving…' : 'Save' }}
+        </button>
+        <span class="sub">Effective: {{ qc.effective_model_name }}{{ qc.model_name ? '' : ' (default)' }}</span>
+      </div>
+    }
   }
 </div>

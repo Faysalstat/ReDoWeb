@@ -262,6 +262,18 @@ export interface AdminVisionModelUpdateRequest {
   model_name: string;
 }
 
+/** Phase 2 image_model / image_qc_model: same shape as the vision model. */
+export type AdminModelSettingResponse = AdminVisionModelResponse;
+
+export interface AdminImageModelUpdateRequest {
+  model_name: string;
+}
+
+/** null clears the override, so image QC falls back to the vision model. */
+export interface AdminImageQcModelUpdateRequest {
+  model_name: string | null;
+}
+
 // -- Prompt templates -----------------------------------------------------
 
 export interface AdminPromptTemplateRow {

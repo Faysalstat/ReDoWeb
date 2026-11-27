@@ -40,6 +40,9 @@ import {
   AdminUserListResponse,
   AdminVisionModelResponse,
   AdminVisionModelUpdateRequest,
+  AdminModelSettingResponse,
+  AdminImageModelUpdateRequest,
+  AdminImageQcModelUpdateRequest,
 } from './admin-api.models';
 
 const ADMIN_BASE = `${API_BASE_URL}/api/v1/admin`;
@@ -151,6 +154,22 @@ export class AdminApiService {
 
   updateVisionModel(body: AdminVisionModelUpdateRequest): Observable<AdminVisionModelResponse> {
     return this.http.put<AdminVisionModelResponse>(`${ADMIN_BASE}/model-config/vision-model`, body);
+  }
+
+  getImageModel(): Observable<AdminModelSettingResponse> {
+    return this.http.get<AdminModelSettingResponse>(`${ADMIN_BASE}/model-config/image-model`);
+  }
+
+  updateImageModel(body: AdminImageModelUpdateRequest): Observable<AdminModelSettingResponse> {
+    return this.http.put<AdminModelSettingResponse>(`${ADMIN_BASE}/model-config/image-model`, body);
+  }
+
+  getImageQcModel(): Observable<AdminModelSettingResponse> {
+    return this.http.get<AdminModelSettingResponse>(`${ADMIN_BASE}/model-config/image-qc-model`);
+  }
+
+  updateImageQcModel(body: AdminImageQcModelUpdateRequest): Observable<AdminModelSettingResponse> {
+    return this.http.put<AdminModelSettingResponse>(`${ADMIN_BASE}/model-config/image-qc-model`, body);
   }
 
   // -- Prompt templates -------------------------------------------------

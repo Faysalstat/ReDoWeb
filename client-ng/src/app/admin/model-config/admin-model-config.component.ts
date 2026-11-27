@@ -6,13 +6,15 @@ import { BadgeComponent } from '../ui/badge/badge.component';
 import { ButtonComponent } from '../ui/button/button.component';
 import { SpinnerComponent } from '../ui/spinner/spinner.component';
 import { AdminApiService } from '../core/admin-api.service';
-import { AdminTierModelRow, AdminVisionModelResponse } from '../core/admin-api.models';
+import { AdminModelSettingResponse, AdminTierModelRow, AdminVisionModelResponse } from '../core/admin-api.models';
 
 /** Per-tier generation-model override (Tier.generation_model) and the one
  * shared vision/review model (AIModelSetting keyed "vision_model", used by
  * every blueprint_review.py call -- there is no separate model for the
  * text content-review call vs. the vision meta call). Plain free-text
- * inputs, matching the DB's own looseness (no FK/enum to a models list). */
+ * inputs, matching the DB's own looseness (no FK/enum to a models list).
+ * Phase 2 adds the image model and the image QC model (blank = use the
+ * vision model). */
 @Component({
   selector: 'app-admin-model-config',
   standalone: true,
@@ -29,6 +31,12 @@ export class AdminModelConfigComponent implements OnInit {
   readonly savingKey = signal<string | null>(null);
   readonly savingVision = signal(false);
   readonly savedMessage = signal('');
+  readonly imageModel = signal<AdminModelSettingResponse | null>(null);
+  readonly imageQcModel = signal<AdminModelSettingResponse | null>(null);
+  readonly imageDraft = signal('');
+  readonly imageQcDraft = signal('');
+  readonly savingImage = signal(false);
+  readonly savingImageQc = signal(false);
 
   constructor(private readonly api: AdminApiService) {}
 
@@ -83,6 +91,47 @@ export class AdminModelConfigComponent implements OnInit {
     });
   }
 
+  saveImageModel(): void {
+    const value = this.imageDraft().trim();
+    if (!value) {
+      this.errorMessage.set('Image model cannot be empty.');
+      return;
+    }
+    this.errorMessage.set('');
+    this.savedMessage.set('');
+    this.savingImage.set(true);
+    this.api.updateImageModel({ model_name: value }).subscribe({
+      next: (res) => {
+        this.savingImage.set(false);
+        this.imageModel.set(res);
+        this.savedMessage.set('Saved image model.');
+      },
+      error: () => {
+        this.savingImage.set(false);
+        this.errorMessage.set('Failed to save image model.');
+      },
+    });
+  }
+
+  saveImageQcModel(): void {
+    const value = this.imageQcDraft().trim();
+    this.errorMessage.set('');
+    this.savedMessage.set('');
+    this.savingImageQc.set(true);
+    this.api.updateImageQcModel({ model_name: value || null }).subscribe({
+      next: (res) => {
+        this.savingImageQc.set(false);
+        this.imageQcModel.set(res);
+        this.imageQcDraft.set(res.model_name ?? '');
+        this.savedMessage.set(value ? 'Saved image QC model.' : 'Image QC now uses the vision model.');
+      },
+      error: () => {
+        this.savingImageQc.set(false);
+        this.errorMessage.set('Failed to save image QC model.');
+      },
+    });
+  }
+
   private load(): void {
     this.loading.set(true);
     this.errorMessage.set('');
@@ -105,6 +154,18 @@ export class AdminModelConfigComponent implements OnInit {
       next: (res) => {
         this.visionModel.set(res);
         this.visionDraft.set(res.model_name ?? '');
+      },
+    });
+    this.api.getImageModel().subscribe({
+      next: (res) => {
+        this.imageModel.set(res);
+        this.imageDraft.set(res.model_name ?? '');
+      },
+    });
+    this.api.getImageQcModel().subscribe({
+      next: (res) => {
+        this.imageQcModel.set(res);
+        this.imageQcDraft.set(res.model_name ?? '');
       },
     });
   }
