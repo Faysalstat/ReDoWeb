@@ -157,11 +157,33 @@ def _estimate_tier_cost(
     )
 
 
-def estimate_generation_cost(db: Session, tier_keys: list[str], design_md: str) -> GenerationCostEstimate:
+def _validate_extra_fixed_usd(extra_fixed_usd: float) -> float:
+    """A fixed, non-token cost (e.g. Phase 2 section images) must be a real,
+    non-negative number -- a negative or NaN extra could silently pull an
+    expensive project under the cost-gate threshold."""
+    value = float(extra_fixed_usd)
+    if math.isnan(value) or math.isinf(value) or value < 0:
+        raise ValueError(f"extra_fixed_usd must be a finite number >= 0, got {extra_fixed_usd!r}")
+    return value
+
+
+def estimate_generation_cost(
+    db: Session, tier_keys: list[str], design_md: str, *, extra_fixed_usd: float = 0.0
+) -> GenerationCostEstimate:
     """Total estimated USD cost of generating every tier in `tier_keys`
     from `design_md` -- the same text site_generator.py's agent loop is fed
     (see project_root/blueprint/design.md), read by the caller before any
-    tier's generate_tier job runs."""
+    tier's generate_tier job runs.
+
+    `extra_fixed_usd` (Phase 2, FR-P2-40) is a fixed project-level cost on
+    top of the token estimate -- the new-site brief stage passes
+    section_image_count x image_cost_estimate_usd. It is added once to
+    `total_estimated_cost_usd` only, never to `per_tier`: the images are
+    generated once per project, not per tier, and the cost gate
+    (tasks_blueprint._apply_cost_gate, compute_cost_gate_info) reads only
+    the total. With the default 0.0 the result is exactly what it was
+    before this parameter existed."""
+    extra = _validate_extra_fixed_usd(extra_fixed_usd)
     settings = get_settings()
     pricing = token_usage_service.get_model_pricing(db)
     design_md_char_count = len(design_md)
@@ -186,8 +208,13 @@ def estimate_generation_cost(db: Session, tier_keys: list[str], design_md: str) 
             )
         )
 
+    total = sum(t.estimated_cost_usd for t in per_tier)
+    if extra:
+        # Only add when non-zero so the default path stays bit-for-bit the
+        # old sum (0 + x is exact anyway, but this keeps it obvious).
+        total += extra
     return GenerationCostEstimate(
-        total_estimated_cost_usd=sum(t.estimated_cost_usd for t in per_tier),
+        total_estimated_cost_usd=total,
         per_tier=per_tier,
     )
 

@@ -1,3 +1,8 @@
+import math
+import types
+
+import pytest
+
 from app.services import cost_estimation_service as ces
 
 PRICING = {"test/model": {"prompt": 3.0, "completion": 15.0}}  # $ per 1M tokens
@@ -117,3 +122,83 @@ def test_estimate_generation_cost_sums_across_tiers_using_cold_start_defaults(mo
     assert [t.tier_key for t in result.per_tier] == ["premium", "pro"]
     assert result.total_estimated_cost_usd == sum(t.estimated_cost_usd for t in result.per_tier)
     assert all(t.calibrated is False for t in result.per_tier)
+
+
+# --- Phase 2 T4.4: extra_fixed_usd (FR-P2-40) ---------------------------------
+
+@pytest.fixture
+def cold_start_estimator(monkeypatch):
+    monkeypatch.setattr(ces, "_calibration_samples", lambda db, model_name, tier_key: [])
+
+    class FakeSettings:
+        generation_max_iterations = 24
+
+    monkeypatch.setattr(ces, "get_settings", lambda: FakeSettings())
+
+    from app.services import model_config_service, token_usage_service
+
+    monkeypatch.setattr(model_config_service, "get_generation_model", lambda tier_key, db: "test/model")
+    monkeypatch.setattr(token_usage_service, "get_model_pricing", lambda db: PRICING)
+
+    def _run(**kwargs):
+        return ces.estimate_generation_cost(None, ["premium", "pro"], "x" * 4000, **kwargs)
+
+    return _run
+
+
+def test_extra_fixed_usd_default_zero_matches_old_result_exactly(cold_start_estimator):
+    without = cold_start_estimator()
+    with_zero = cold_start_estimator(extra_fixed_usd=0.0)
+
+    # Old formula: plain sum of per-tier costs.
+    assert without.total_estimated_cost_usd == sum(t.estimated_cost_usd for t in without.per_tier)
+    assert with_zero == without
+
+
+def test_extra_fixed_usd_adds_once_to_total_not_per_tier(cold_start_estimator):
+    base = cold_start_estimator()
+    extra = cold_start_estimator(extra_fixed_usd=0.15)
+
+    assert extra.total_estimated_cost_usd == base.total_estimated_cost_usd + 0.15
+    assert math.isclose(extra.total_estimated_cost_usd - base.total_estimated_cost_usd, 0.15)
+    assert extra.per_tier == base.per_tier
+
+
+@pytest.mark.parametrize("bad", [-0.01, float("nan"), float("inf"), float("-inf")])
+def test_extra_fixed_usd_rejects_negative_nan_inf(cold_start_estimator, bad):
+    with pytest.raises(ValueError):
+        cold_start_estimator(extra_fixed_usd=bad)
+
+
+def test_extra_fixed_usd_is_keyword_only():
+    with pytest.raises(TypeError):
+        ces.estimate_generation_cost(None, ["pro"], "x", 0.15)  # type: ignore[misc]
+
+
+def test_extra_fixed_usd_pushes_estimate_over_cost_gate_threshold(cold_start_estimator):
+    from app.workers.tasks_blueprint import _apply_cost_gate
+
+    base = cold_start_estimator()
+    threshold = base.total_estimated_cost_usd + 0.10  # base alone stays under
+
+    def _project():
+        return types.SimpleNamespace(
+            status="blueprint_ready", estimated_generation_cost_usd=None, pending_tier_keys=None
+        )
+
+    under = _project()
+    assert _apply_cost_gate(under, ["premium", "pro"], base, threshold) is False
+    assert under.status == "blueprint_ready"
+
+    over = _project()
+    with_images = cold_start_estimator(extra_fixed_usd=0.15)
+    assert _apply_cost_gate(over, ["premium", "pro"], with_images, threshold) is True
+    assert over.status == "awaiting_cost_approval"
+    assert over.estimated_generation_cost_usd == with_images.total_estimated_cost_usd
+
+    # And the credit math sees the extra too.
+    info_base = ces.compute_cost_gate_info(base.total_estimated_cost_usd, wallet_balance=0, usd_per_credit=0.01)
+    info_extra = ces.compute_cost_gate_info(
+        with_images.total_estimated_cost_usd, wallet_balance=0, usd_per_credit=0.01
+    )
+    assert info_extra.required_credits >= info_base.required_credits + 14  # 0.15 / 0.01, allowing float ceil jitter
