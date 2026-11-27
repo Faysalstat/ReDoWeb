@@ -55,6 +55,52 @@ IMPORTANT project-specific constraints (these override anything above that confl
 - When completely finished with every page listed, respond with a final plain-text summary of the pages and files you created, and do not request any more tool calls.
 """
 
+# --- New-site variants (Phase 2, kind == "new") --------------------------------
+#
+# Built from the redesign constants above so the shared rules (no build
+# tooling, CDN choice, home-page-only scope, locked/append-only files) can't
+# drift between the two. The redesign constants themselves are never changed
+# (pinned in tests/test_redesign_pins.py): the variants only swap the one
+# sentence that says the images were "downloaded from the original site" and
+# append a new-site block.
+
+_REDESIGN_IMAGES_SENTENCE = (
+    "An images/ folder already exists in the output directory with the site's real logo and photos, "
+    "downloaded from the original site."
+)
+_NEW_SITE_IMAGES_SENTENCE = (
+    "An images/ folder already exists in the output directory with the business's own logo symbol, "
+    "hero image and section photos, provided for this new site."
+)
+
+NEW_SITE_ADDENDUM = """- This is a brand-new website for a business that has no existing site: the content below comes from the owner's brief, not from a crawl.
+- The logo image is a symbol only and contains no text. Always render the business name as HTML text right next to the logo, in the heading font -- never rely on the image to show the name, and never put the name into an image.
+- If the user message lists a dark-background logo (images/brand-logo-dark.*), use it on dark headers, footers and sections and use images/brand-logo.* on light ones, so the logo always contrasts with what is behind it.
+- Use only the provided image files listed in the user message -- no stock photos, placeholder services or invented image paths. Where no provided image fits, use a colour or CSS treatment instead.
+- The page URLs in the content below are internal page identifiers, not live addresses (the domain may be the placeholder example.invalid). Link between pages with relative links to each page's .html file, named after the URL path (e.g. .../about -> about.html; the home page is index.html). Never write example.invalid anywhere -- not in links, not in <link rel="canonical">, not in og:url or any other meta tag; leave canonical and og:url out rather than guessing an address.
+"""
+
+
+def _new_site_variant(constraints: str) -> str:
+    """`constraints` with the "downloaded from the original site" sentence
+    swapped for the new-site one, plus NEW_SITE_ADDENDUM. Raises at import
+    if the sentence is not there exactly once, so a later edit to the
+    redesign text can't silently leave the redesign wording in."""
+    if constraints.count(_REDESIGN_IMAGES_SENTENCE) != 1:
+        raise RuntimeError("Redesign images sentence not found exactly once in the tech constraints")
+    return constraints.replace(_REDESIGN_IMAGES_SENTENCE, _NEW_SITE_IMAGES_SENTENCE) + NEW_SITE_ADDENDUM
+
+
+TECH_CONSTRAINTS_NEW_SITE = _new_site_variant(TECH_CONSTRAINTS)
+FULL_SITE_TECH_CONSTRAINTS_NEW_SITE = _new_site_variant(FULL_SITE_TECH_CONSTRAINTS)
+
+
+def _is_new_site(metadata: dict) -> bool:
+    """kind == "new" selects the new-site prompt variants; a missing kind
+    (every redesign metadata.json) is a redesign."""
+    return metadata.get("kind") == "new"
+
+
 FULL_SITE_PAGES_PER_BATCH = 4
 
 
@@ -188,7 +234,8 @@ def generate_site(
         )
 
     template_path = _select_template(template_override, candidate_templates)
-    system_prompt = template_path.read_text(encoding="utf-8") + TECH_CONSTRAINTS
+    constraints = TECH_CONSTRAINTS_NEW_SITE if _is_new_site(metadata) else TECH_CONSTRAINTS
+    system_prompt = template_path.read_text(encoding="utf-8") + constraints
     strategy_used = template_path.name
 
     user_message = _build_user_message(design_md, image_names, _brand_images_block(project_root))
@@ -398,7 +445,8 @@ def generate_full_site(
     )
 
     template_path = _select_template(template_override)
-    system_prompt = template_path.read_text(encoding="utf-8") + FULL_SITE_TECH_CONSTRAINTS
+    constraints = FULL_SITE_TECH_CONSTRAINTS_NEW_SITE if _is_new_site(metadata) else FULL_SITE_TECH_CONSTRAINTS
+    system_prompt = template_path.read_text(encoding="utf-8") + constraints
     strategy_used = template_path.name
 
     page_filenames = _page_output_filenames([page.page_url for page in blueprint.pages])
@@ -911,6 +959,12 @@ def _run_agent_loop(
     )
 
 
+# brand_assets/brand-logo-dark.{png,jpg,webp}: the light-on-dark logo variant
+# a new site may have (written by the image stage, not by uploads). Looked up
+# through brand_assets_service.find, which only builds server-side names.
+DARK_LOGO_ROLE = "logo-dark"
+
+
 def _copy_images(project_root: Path, output_dir: Path, assets: list[dict]) -> list[str]:
     images_out = output_dir / "images"
     images_out.mkdir(parents=True, exist_ok=True)
@@ -934,6 +988,14 @@ def _copy_images(project_root: Path, output_dir: Path, assets: list[dict]) -> li
         (images_out / src.name).write_bytes(src.read_bytes())
         if src.name not in copied:
             copied.append(src.name)
+    # Optional dark-background logo variant (new sites only; redesign
+    # projects never have this file, so their image list is unchanged).
+    dark_rel = brand_assets_service.find(project_root, DARK_LOGO_ROLE)
+    if dark_rel is not None:
+        src = project_root / dark_rel
+        (images_out / src.name).write_bytes(src.read_bytes())
+        if src.name not in copied:
+            copied.append(src.name)
     return copied
 
 
@@ -944,6 +1006,12 @@ def _brand_images_block(project_root: Path, include_hero: bool = True) -> str:
     logo = brand_assets_service.find(project_root, "logo")
     if logo:
         lines.append(f"- Logo: images/{Path(logo).name} -- use this as the site logo in the header and footer.")
+    dark_logo = brand_assets_service.find(project_root, DARK_LOGO_ROLE)
+    if dark_logo:
+        lines.append(
+            f"- Dark-background logo: images/{Path(dark_logo).name} -- use this instead of the logo on dark "
+            "headers, footers and sections, so the logo always contrasts with its background."
+        )
     hero = brand_assets_service.find(project_root, "hero") if include_hero else None
     if hero:
         lines.append(f"- Hero image: images/{Path(hero).name} -- use this as the home page's main hero image.")
