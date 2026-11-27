@@ -43,6 +43,8 @@ class ProjectDraft(Base):
     paid_batches_used: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     selected_logo: Mapped[str | None] = mapped_column(Text, nullable=True)
     selected_hero: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Start of the current draft lifecycle: moved to the reset time when an
+    # expired draft is resumed (services/draft_service.py).
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()

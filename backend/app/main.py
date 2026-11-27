@@ -16,6 +16,7 @@ from .routers import (
     crawl,
     credits,
     debug_pipeline,
+    drafts,
     downloads,
     generation,
     preview,
@@ -55,6 +56,7 @@ app.include_router(crawl.router)
 app.include_router(blueprint.router)
 app.include_router(generation.router)
 app.include_router(projects.router)
+app.include_router(drafts.router)
 app.include_router(downloads.router)
 app.include_router(preview.router)
 app.include_router(admin.router)

@@ -97,7 +97,7 @@ Status values: `todo` · `in_progress` · `done` · `blocked (reason)` · `user_
 |---|---|---|---|---|
 | T3.1 | `services/image_credit_service.py`: free / daily cap / 2-credit decision, charge only on success, key `image_regen:{draft}:{role}:{n}` | T1.1, T1.2 | done | Unit tests from plan M3, including the two-concurrent-requests case. Pass `db=` to the T1.2 getters (each opens its own session otherwise) |
 | T3.2 | `app/ai/image_moderation.py` + `prompts/moderation/blocklist.txt` | — | done | Blocklist + fail-open tests. Known v1 false positive: "<ambiguous word> Style …" names (e.g. "Target Style Fitness") are refused; tune after launch from the refusal logs |
-| T3.3 | `schemas/draft.py`, `ai/brief_industries.py`, `routers/drafts.py` (create/resume, get, patch, industries, select/upload, serve image) | T1.1 | todo | `test_drafts_router.py`: ownership, resume, merge, cross-draft rejection |
+| T3.3 | `schemas/draft.py`, `ai/brief_industries.py`, `routers/drafts.py` (create/resume, get, patch, industries, select/upload, serve image) | T1.1 | done | `test_drafts_router.py`: ownership, resume, merge, cross-draft rejection |
 | T3.4 | `workers/tasks_images.generate_image_batch_task` + registration in `queue_worker.py`; batch request/poll routes | T2.4, T3.1–T3.3 | todo | Fake agent: success charges, refusal/empty doesn't; status transitions. From the T2.5 review: a `BrandAssetError` from `process_generated_image` counts as a failed candidate, never charged; section images go to `snapshot/image/`, never through `brand_assets_service.save()`. **From the T3.1 review (required):** (a) reject a new batch for the same draft+role while one is queued or running (409); (b) **honour the quote**: store `quoted_credits` and `batch_number` on `image_batches` (additive migration), and `settle_batch` never charges more than the quoted price shown to the user; (c) if `settle_batch` raises `InsufficientCreditsError`, mark the batch failed and uncharged with a clear message; (d) never delete charged `image_batches` rows, because `n` is derived from the count of succeeded batches |
 | T3.5 | `image_gen.*` log events | T3.4 | todo | `test_logging`-style assertions on event names. Includes `image_gen.refused` (with the source: blocklist or llm), usage logged as `purpose="image_moderation"`, and enough fields to track the refusal rate for tuning the blocklist (from the T3.2 review) |
 | T3.6 | **USER GATE:** request one logo batch through Swagger with `google/gemini-2.5-flash-image` and confirm candidates + charging | T3.5 | user_gate | Also request two batches at once for the same role, to check the real Postgres lock and the 409 (the T3.1 tests can't exercise locks in SQLite) |
@@ -147,13 +147,13 @@ Status values: `todo` · `in_progress` · `done` · `blocked (reason)` · `user_
 | T8.1 | Model config: `image_model`, `image_qc_model` | T1.2 | todo | Admin permission test |
 | T8.2 | Settings page: the numeric settings + people toggle | T1.2 | todo | Admin permission test. Reject NaN/inf at the router (`_get_int` raises on NaN); warn in the UI when the regen or new-site credits are set to 0 |
 | T8.3 | Projects list `kind` column/filter | T1.3 | todo | Test |
-| T8.4 | Project page: brief, image batches, section-image outcome, image cost line | T3.4, T4.6 | todo | Test + `ng build` |
+| T8.4 | Project page: brief, image batches, section-image outcome, image cost line | T3.4, T4.6 | todo | Test + `ng build`. Note: `ProjectDraft.created_at` means "start of the current draft lifecycle" (it is reset on expiry), not the first creation time |
 | T8.5 | Users page: free/paid batch counts | T3.4 | todo | Test |
 
 ### M9 — Hardening & docs
 | ID | Task | Deps | Status | Done when |
 |---|---|---|---|---|
-| T9.1 | Rate limits on image-batch + new-site routes | T3.4, T4.7 | todo | Tests |
+| T9.1 | Rate limits on image-batch + new-site routes | T3.4, T4.7 | todo | Tests. **Also check `get_remote_address` behind Railway's proxy** (from the T3.3 review): if it sees the proxy IP, every user shares one bucket on every limited route. This predates Phase 2; fix it with a trusted forwarded-for key function |
 | T9.2 | `storage_cleanup_service.cleanup_expired_drafts` (new function, same daily hook) | T3.3 | todo | Unit tests; `plan_project_cleanup` untouched |
 | T9.3 | Docs: INSTALLATION (env vars), LOGGING (events), RAILWAY (`drafts/` on the volume), PROGRESS | all | todo | — |
 | T9.4 | **USER GATE:** sign off the placeholder exception → the lead adds the Phase 2 settled-decision bullet to CLAUDE.md with the date | T9.3 | user_gate | — |
@@ -176,4 +176,5 @@ T2.2, T2.5, T3.2, T4.0 and T4.4 don't depend on the M0 trial, and neither does a
 | 2026-11-27 | T2.5 | done (tester PASS, reviewer APPROVE, 1 round) | 722 passed / 1 env-failure | `311544e7` |
 | 2026-11-27 | T1.5 | done (user ran the migration on the local DB) | — | — |
 | 2026-11-27 | T3.1 | done (tester PASS, reviewer APPROVE, 1 round) | 754 passed / 1 env-failure | `083212bf` |
-| 2026-11-27 | T3.2 | done (tester PASS ×2, reviewer CHANGES → APPROVE, 2 rounds: fixed false positives on repair shops, resellers and names) | 820 passed / 1 env-failure | see git log |
+| 2026-11-27 | T3.2 | done (tester PASS ×2, reviewer CHANGES → APPROVE, 2 rounds: fixed false positives on repair shops, resellers and names) | 820 passed / 1 env-failure | `e6fc9eff` |
+| 2026-11-27 | T3.3 | done (tester PASS ×2, reviewer CHANGES → APPROVE, 2 rounds: upload rate limit, hide pre-reset batches, JSONB hook moved to conftest). ~865 non-test lines, accepted as one task | 856 passed / 1 env-failure | see git log |

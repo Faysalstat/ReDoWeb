@@ -1,5 +1,7 @@
 import pytest
 from sqlalchemy import create_engine
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -16,6 +18,16 @@ from app.models import (
     Tier,
     User,
 )
+
+
+@compiles(JSONB, "sqlite")
+def _jsonb_on_sqlite(type_, compiler, **kw):
+    """Lets SQLite test DBs create tables with JSONB columns
+    (project_drafts, image_batches). JSONB is a JSON subclass and SQLite
+    stores JSON fine; this only changes SQLite DDL, which used to error.
+    Lives here so it is registered before any test module, whatever the
+    import order."""
+    return "JSON"
 
 
 @pytest.fixture(autouse=True)

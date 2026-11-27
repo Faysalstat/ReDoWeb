@@ -109,6 +109,9 @@ class Settings(BaseSettings):
 
     rate_limit_auth: str = "10/minute"
     rate_limit_submit: str = "5/minute"
+    # Wizard logo/hero uploads (routers/drafts.py). Separate from submit:
+    # a user may re-upload a few times per wizard step.
+    rate_limit_draft_upload: str = "20/minute"
 
     # Cold-start defaults for the cost_settings table (see
     # docs/generation-cost-gate-plan.md) -- a missing row falls back to
