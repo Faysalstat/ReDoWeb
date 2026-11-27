@@ -95,12 +95,12 @@ Status values: `todo` · `in_progress` · `done` · `blocked (reason)` · `user_
 ### M3 — Drafts + image batches API
 | ID | Task | Deps | Status | Done when |
 |---|---|---|---|---|
-| T3.1 | `services/image_credit_service.py`: free / daily cap / 2-credit decision, charge only on success, key `image_regen:{draft}:{role}:{n}` | T1.1, T1.2 | in_progress | Unit tests from plan M3, including the two-concurrent-requests case. Pass `db=` to the T1.2 getters (each opens its own session otherwise) |
+| T3.1 | `services/image_credit_service.py`: free / daily cap / 2-credit decision, charge only on success, key `image_regen:{draft}:{role}:{n}` | T1.1, T1.2 | done | Unit tests from plan M3, including the two-concurrent-requests case. Pass `db=` to the T1.2 getters (each opens its own session otherwise) |
 | T3.2 | `app/ai/image_moderation.py` + `prompts/moderation/blocklist.txt` | — | todo | Blocklist + fail-open tests |
 | T3.3 | `schemas/draft.py`, `ai/brief_industries.py`, `routers/drafts.py` (create/resume, get, patch, industries, select/upload, serve image) | T1.1 | todo | `test_drafts_router.py`: ownership, resume, merge, cross-draft rejection |
-| T3.4 | `workers/tasks_images.generate_image_batch_task` + registration in `queue_worker.py`; batch request/poll routes | T2.4, T3.1–T3.3 | todo | Fake agent: success charges, refusal/empty doesn't; status transitions. From the T2.5 review: a `BrandAssetError` from `process_generated_image` counts as a failed candidate, never charged; section images go to `snapshot/image/`, never through `brand_assets_service.save()` |
+| T3.4 | `workers/tasks_images.generate_image_batch_task` + registration in `queue_worker.py`; batch request/poll routes | T2.4, T3.1–T3.3 | todo | Fake agent: success charges, refusal/empty doesn't; status transitions. From the T2.5 review: a `BrandAssetError` from `process_generated_image` counts as a failed candidate, never charged; section images go to `snapshot/image/`, never through `brand_assets_service.save()`. **From the T3.1 review (required):** (a) reject a new batch for the same draft+role while one is queued or running (409); (b) **honour the quote**: store `quoted_credits` and `batch_number` on `image_batches` (additive migration), and `settle_batch` never charges more than the quoted price shown to the user; (c) if `settle_batch` raises `InsufficientCreditsError`, mark the batch failed and uncharged with a clear message; (d) never delete charged `image_batches` rows, because `n` is derived from the count of succeeded batches |
 | T3.5 | `image_gen.*` log events | T3.4 | todo | `test_logging`-style assertions on event names |
-| T3.6 | **USER GATE:** request one logo batch through Swagger with `google/gemini-2.5-flash-image` and confirm candidates + charging | T3.5 | user_gate | — |
+| T3.6 | **USER GATE:** request one logo batch through Swagger with `google/gemini-2.5-flash-image` and confirm candidates + charging | T3.5 | user_gate | Also request two batches at once for the same role, to check the real Postgres lock and the 409 (the T3.1 tests can't exercise locks in SQLite) |
 
 ### M4 — Brief → blueprint + pipeline + submit
 | ID | Task | Deps | Status | Done when |
@@ -175,3 +175,4 @@ T2.2, T2.5, T3.2, T4.0 and T4.4 don't depend on the M0 trial, and neither does a
 | 2026-11-27 | T2.2 | done (tester PASS, reviewer APPROVE, 1 round) | 681 passed / 1 env-failure | `f4072e04` |
 | 2026-11-27 | T2.5 | done (tester PASS, reviewer APPROVE, 1 round) | 722 passed / 1 env-failure | `311544e7` |
 | 2026-11-27 | T1.5 | done (user ran the migration on the local DB) | — | — |
+| 2026-11-27 | T3.1 | done (tester PASS, reviewer APPROVE, 1 round) | 754 passed / 1 env-failure | see git log |

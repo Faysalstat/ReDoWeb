@@ -32,7 +32,8 @@ class CreditWallet(Base):
 class CreditTransaction(Base):
     """Ledger (ground truth). `reason` values written today: signup_grant,
     generation_spend, download_spend, admin_adjustment, purchase (a PayPal
-    credit-pack purchase, `related_purchase_id` set). regeneration_spend/
+    credit-pack purchase, `related_purchase_id` set), image_regen (a paid
+    Phase 2 image batch, key image_regen:{draft}:{role}:{n}). regeneration_spend/
     system_reversal are reserved per implementation-plan.md."""
 
     __tablename__ = "credit_transactions"
