@@ -98,6 +98,82 @@ def process_image_bytes(data: bytes, role: str, *, max_bytes: int, max_side: int
     return ProcessedImage(role=role, data=out.getvalue(), ext=ext)
 
 
+# --- AI-generated images (Phase 2, FR-P2-31) ----------------------------------
+#
+# Separate from process_image_bytes on purpose: that function, ROLES, save()
+# and find() stay exactly as they are for user uploads.
+
+GENERATED_ROLES = ("logo", "hero", "section")
+GENERATED_WEBP_QUALITY = 82
+_GENERATED_LABELS = {"logo": "Generated logo", "hero": "Generated hero image", "section": "Generated section image"}
+
+
+def process_generated_image(data: bytes, role: str, *, max_bytes: int, max_side: int) -> ProcessedImage:
+    """Validates and re-encodes one image returned by the image model.
+    Raises BrandAssetError.
+
+    Same safety as uploads: the format is judged by Pillow (PNG/JPEG/WEBP
+    only, never SVG/GIF), size and pixel-count caps apply before decoding,
+    EXIF orientation is applied and then all metadata is dropped, and the
+    image is downscaled to max_side. Unlike uploads, the output format is
+    fixed per role: logo -> PNG with alpha kept, hero/section -> WEBP q82
+    (RGB, any transparency flattened onto white). The ICC profile is not
+    carried over either (consistent with image_postprocess.to_*_bytes;
+    generated images have no meaningful profile).
+
+    Note: ProcessedImage.filename/relative_path ("brand_assets/brand-{role}")
+    are only meaningful for logo/hero; section images live elsewhere, so
+    callers must not pass them to save()."""
+    if role not in GENERATED_ROLES:
+        raise ValueError(f"Unknown generated image role {role!r}")
+    # Lazy: image_postprocess imports MAX_PIXELS from this module.
+    from app.ai import image_postprocess
+
+    label = _GENERATED_LABELS[role]
+    if not data:
+        raise BrandAssetError(f"{label}: the image is empty.")
+    if len(data) > max_bytes:
+        raise BrandAssetError(f"{label}: the image is larger than {max_bytes // (1024 * 1024)} MB.")
+
+    unsupported = f"{label}: the image model did not return a PNG, JPG or WEBP image."
+    try:
+        # Header-only probe: format detection without decoding pixels.
+        with Image.open(BytesIO(data)) as probe:
+            fmt = probe.format
+            width, height = probe.size
+    except Image.DecompressionBombError as exc:
+        raise BrandAssetError(f"{label}: the image dimensions are too large.") from exc
+    except (UnidentifiedImageError, OSError, SyntaxError, ValueError) as exc:
+        raise BrandAssetError(unsupported) from exc
+    if fmt not in _EXT_BY_FORMAT:
+        raise BrandAssetError(unsupported)
+    if width * height > MAX_PIXELS:
+        raise BrandAssetError(f"{label}: the image dimensions are too large.")
+
+    try:
+        # Checks dimensions against MAX_PIXELS before decoding; normalises to RGBA.
+        image = image_postprocess.load_image(data)
+        image = ImageOps.exif_transpose(image)
+    except image_postprocess.ImagePostprocessError as exc:
+        raise BrandAssetError(unsupported) from exc
+    except (Image.DecompressionBombError, OSError, SyntaxError, ValueError) as exc:
+        raise BrandAssetError(unsupported) from exc
+
+    if max(image.size) > max_side:
+        image.thumbnail((max_side, max_side), Image.LANCZOS)
+
+    if role == "logo":
+        return ProcessedImage(role=role, data=image_postprocess.to_png_bytes(image), ext="png")
+
+    if image.getchannel("A").getextrema()[0] < 255:
+        flat = Image.new("RGBA", image.size, (255, 255, 255, 255))
+        flat.alpha_composite(image)
+        image = flat
+    image = image.convert("RGB")
+    data_out = image_postprocess.to_webp_bytes(image, quality=GENERATED_WEBP_QUALITY)
+    return ProcessedImage(role=role, data=data_out, ext="webp")
+
+
 def missing_roles(logo_present: bool, hero_present: bool, later: bool) -> list[str]:
     """Roles the user still has to upload. Without the "I'll change them
     later" box both are required; with it, each one is optional."""
