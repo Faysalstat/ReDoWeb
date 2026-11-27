@@ -81,7 +81,7 @@ Status values: `todo` · `in_progress` · `done` · `blocked (reason)` · `user_
 | T1.2 | Settings. `config.py` defaults: `image_model`, `image_qc_model`, and the numeric settings from plan M1. `model_config_service.get_image_model` / `get_image_qc_model` (the QC model falls back to the vision model). `cost_settings_service` getters for the numeric keys | — | done | New unit tests: default and DB-override cases for every getter |
 | T1.3 | `services/project_display.py::project_display_source()`, used in every response that has `source_url: str` (user list and status, admin projects/users/costs, `admin_analytics_service` dataclasses). Schemas gain `kind: str = "redesign"` | T1.1 | done | `test_project_display.py`. Redesign responses are byte-identical apart from the added `kind` field |
 | T1.4 | Admin project search also matches the current blueprint's `site_name` | T1.1 | done | Unit test on the query builder or the service |
-| T1.5 | **USER GATE:** run `alembic upgrade head`, then `downgrade -1`, then `upgrade head` again on the local DB; open the admin projects page and the history page in client-ng | T1.1–T1.4 | user_gate | Alembic targets `localhost:5432/redowebs` (checked). client-ng has `USE_PRODUCTION_API_LOCALLY = true` in `core/api-config.ts`; set it to `false` for local checks, and the same goes for every later UI gate |
+| T1.5 | **USER GATE:** run `alembic upgrade head`, then `downgrade -1`, then `upgrade head` again on the local DB; open the admin projects page and the history page in client-ng | T1.1–T1.4 | done (user confirmed 2026-11-27: migration ran fine) | Alembic targets `localhost:5432/redowebs` (checked). client-ng has `USE_PRODUCTION_API_LOCALLY = true` in `core/api-config.ts`; set it to `false` for local checks, and the same goes for every later UI gate |
 
 ### M2 — Image agent core (needs T0.3)
 | ID | Task | Deps | Status | Done when |
@@ -95,7 +95,7 @@ Status values: `todo` · `in_progress` · `done` · `blocked (reason)` · `user_
 ### M3 — Drafts + image batches API
 | ID | Task | Deps | Status | Done when |
 |---|---|---|---|---|
-| T3.1 | `services/image_credit_service.py`: free / daily cap / 2-credit decision, charge only on success, key `image_regen:{draft}:{role}:{n}` | T1.1, T1.2 | todo | Unit tests from plan M3, including the two-concurrent-requests case. Pass `db=` to the T1.2 getters (each opens its own session otherwise) |
+| T3.1 | `services/image_credit_service.py`: free / daily cap / 2-credit decision, charge only on success, key `image_regen:{draft}:{role}:{n}` | T1.1, T1.2 | in_progress | Unit tests from plan M3, including the two-concurrent-requests case. Pass `db=` to the T1.2 getters (each opens its own session otherwise) |
 | T3.2 | `app/ai/image_moderation.py` + `prompts/moderation/blocklist.txt` | — | todo | Blocklist + fail-open tests |
 | T3.3 | `schemas/draft.py`, `ai/brief_industries.py`, `routers/drafts.py` (create/resume, get, patch, industries, select/upload, serve image) | T1.1 | todo | `test_drafts_router.py`: ownership, resume, merge, cross-draft rejection |
 | T3.4 | `workers/tasks_images.generate_image_batch_task` + registration in `queue_worker.py`; batch request/poll routes | T2.4, T3.1–T3.3 | todo | Fake agent: success charges, refusal/empty doesn't; status transitions. From the T2.5 review: a `BrandAssetError` from `process_generated_image` counts as a failed candidate, never charged; section images go to `snapshot/image/`, never through `brand_assets_service.save()` |
@@ -173,4 +173,5 @@ T2.2, T2.5, T3.2, T4.0 and T4.4 don't depend on the M0 trial, and neither does a
 | 2026-11-27 | T1.3 | done (tester PASS, reviewer APPROVE, 1 round) | 648 passed / 1 env-failure | `d8cc35bc` |
 | 2026-11-27 | T1.4 | done (tester PASS, reviewer APPROVE, 1 round) | 654 passed / 1 env-failure | `47d1f29b` |
 | 2026-11-27 | T2.2 | done (tester PASS, reviewer APPROVE, 1 round) | 681 passed / 1 env-failure | `f4072e04` |
-| 2026-11-27 | T2.5 | done (tester PASS, reviewer APPROVE, 1 round) | 722 passed / 1 env-failure | see git log |
+| 2026-11-27 | T2.5 | done (tester PASS, reviewer APPROVE, 1 round) | 722 passed / 1 env-failure | `311544e7` |
+| 2026-11-27 | T1.5 | done (user ran the migration on the local DB) | — | — |
