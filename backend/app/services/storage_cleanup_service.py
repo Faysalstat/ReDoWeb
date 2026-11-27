@@ -20,10 +20,14 @@ workers/storage_cleanup.py), which shares the API's disk.
 The decision functions (is_cleanup_due, plan_project_cleanup,
 apply_cleanup_plan) are pure/filesystem-only so they're unit-testable --
 Project has Postgres-only column types the SQLite test DB can't compile.
+
+Phase 2 wizard drafts (drafts/{id}/) have their own pass,
+cleanup_expired_drafts, at the bottom of this module.
 """
 
 import logging
 import shutil
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -31,8 +35,8 @@ from pathlib import Path
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
-from ..models import GenerationJob, Project
-from . import tier_actions_service
+from ..models import GenerationJob, ImageBatch, Project, ProjectDraft
+from . import draft_service, tier_actions_service
 
 logger = logging.getLogger(__name__)
 
@@ -253,4 +257,149 @@ def run_storage_cleanup(db: Session, now: datetime | None = None, dry_run: bool 
         if freed is not None:
             report.projects_cleaned += 1
             report.bytes_freed += freed
+    return report
+
+
+# --- Phase 2 wizard drafts (FR-P2-9) -------------------------------------------
+#
+# drafts/{id}/ sits outside projects/{id}/, so it gets its own pass, called
+# next to run_storage_cleanup from the same daily hook. It deletes the folder
+# of every draft past `expires_at` (set from the admin's draft expiry days at
+# creation/reset) and never touches a DB row: image_batches are what the
+# image-credit counting reads, and project_drafts are kept for audit.
+#
+# Submitted drafts are cleaned too once past expiry: the chosen logo/hero
+# were copied into the project's brand_assets/ at submission, so nothing
+# reads the draft folder afterwards. A draft with an image batch still
+# queued/running is skipped this run (the task may be writing candidates).
+
+IN_FLIGHT_BATCH_STATUSES = ("queued", "running")
+
+
+@dataclass
+class DraftCleanupReport:
+    dry_run: bool
+    drafts_checked: int = 0
+    drafts_cleaned: int = 0
+    drafts_skipped_busy: int = 0
+    bytes_freed: int = 0
+    errors: list[str] = field(default_factory=list)
+
+
+def _aware(value: datetime) -> datetime:
+    # SQLite hands back naive datetimes for DateTime(timezone=True).
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def drafts_to_clean(rows, now: datetime, busy_draft_ids=frozenset()) -> list:
+    """Pure decision. `rows` are (id, expires_at, submitted_project_id);
+    returns the ids whose folder may be deleted: past expiry (submitted or
+    not, see above) and with no image batch in flight."""
+    return [
+        draft_id
+        for draft_id, expires_at, _submitted_project_id in rows
+        if _aware(expires_at) < now and draft_id not in busy_draft_ids
+    ]
+
+
+def apply_draft_cleanup(storage_root: Path, draft_ids, dry_run: bool = False) -> int:
+    """Deletes drafts/{id}/ for each id; returns bytes freed (or that would
+    be, for a dry run). Ids must parse as UUIDs, and each folder is resolved
+    and checked to be a direct child of {storage_root}/drafts/, so neither a
+    crafted id nor a symlinked folder can point the delete elsewhere.
+    Missing folders are skipped."""
+    drafts_base = (Path(storage_root) / draft_service.DRAFTS_DIR).resolve()
+    freed = 0
+    for draft_id in draft_ids:
+        try:
+            folder = Path(storage_root) / draft_service.DRAFTS_DIR / str(uuid.UUID(str(draft_id)))
+        except ValueError:
+            continue
+        if folder.is_symlink() or not folder.is_dir():
+            continue
+        resolved = folder.resolve()
+        if resolved.parent != drafts_base:
+            continue
+        size = dir_size(resolved)
+        if not dry_run:
+            shutil.rmtree(resolved)
+        freed += size
+    return freed
+
+
+def _busy_draft_ids(db: Session, draft_ids) -> set:
+    if not draft_ids:
+        return set()
+    rows = (
+        db.query(ImageBatch.draft_id)
+        .filter(ImageBatch.draft_id.in_(list(draft_ids)), ImageBatch.status.in_(IN_FLIGHT_BATCH_STATUSES))
+        .distinct()
+        .all()
+    )
+    return {draft_id for (draft_id,) in rows}
+
+
+def cleanup_expired_drafts(db: Session, now: datetime | None = None, dry_run: bool = False) -> DraftCleanupReport:
+    """Deletes expired drafts' folders (see the section comment). Each draft
+    is re-checked under a row lock right before its folder goes: a POST
+    /drafts reset of the same draft (which moves expires_at and may start
+    writing a fresh folder) either commits first and is seen here, or waits
+    for this draft's commit."""
+    report = DraftCleanupReport(dry_run=dry_run)
+    now = now or datetime.now(timezone.utc)
+    storage_root = Path(get_settings().storage_root)
+
+    rows = (
+        db.query(ProjectDraft.id, ProjectDraft.expires_at, ProjectDraft.submitted_project_id)
+        .filter(ProjectDraft.expires_at < now)
+        .all()
+    )
+    db.rollback()
+    report.drafts_checked = len(rows)
+    candidates = drafts_to_clean(rows, now)
+
+    for draft_id in candidates:
+        try:
+            locked = (
+                db.query(ProjectDraft.id, ProjectDraft.expires_at, ProjectDraft.submitted_project_id)
+                .filter(ProjectDraft.id == draft_id)
+                .with_for_update()
+                .one_or_none()
+            )
+            busy = _busy_draft_ids(db, [draft_id])
+            if locked is None or not drafts_to_clean([tuple(locked)], now, busy):
+                if busy:
+                    report.drafts_skipped_busy += 1
+                db.rollback()
+                continue
+            freed = apply_draft_cleanup(storage_root, [draft_id], dry_run=dry_run)
+            db.rollback()  # nothing to write: rows are kept as they are
+        except Exception as exc:  # one bad draft must not stop the rest
+            db.rollback()
+            logger.exception("draft cleanup failed for draft %s", draft_id)
+            report.errors.append(f"{draft_id}: {exc}")
+            continue
+        if freed:
+            report.drafts_cleaned += 1
+            report.bytes_freed += freed
+
+    logger.info(
+        "draft cleanup%s: checked %d expired drafts, cleaned %d, skipped %d busy, %s %.1f MB, %d errors",
+        " (dry run)" if dry_run else "",
+        report.drafts_checked,
+        report.drafts_cleaned,
+        report.drafts_skipped_busy,
+        "would free" if dry_run else "freed",
+        report.bytes_freed / 1024**2,
+        len(report.errors),
+        extra={
+            "event": "storage.draft_cleanup",
+            "dry_run": dry_run,
+            "drafts_checked": report.drafts_checked,
+            "drafts_cleaned": report.drafts_cleaned,
+            "drafts_skipped_busy": report.drafts_skipped_busy,
+            "bytes_freed": report.bytes_freed,
+            "errors": len(report.errors),
+        },
+    )
     return report
