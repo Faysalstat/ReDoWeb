@@ -87,9 +87,9 @@ Status values: `todo` · `in_progress` · `done` · `blocked (reason)` · `user_
 | ID | Task | Deps | Status | Done when |
 |---|---|---|---|---|
 | T2.1 | `openrouter_client.generate_images()`, written against the real `response_shapes.json` | T0.3 | todo | Mocked-HTTP tests for every shape M0 saw, plus refusal / no-image |
-| T2.2 | `app/ai/image_postprocess.py`: background removal, trim/square, light/dark variants, coverage/bbox checks, ratio crop/fit, `render_logo_full`, favicons | — | todo | Fixture-image tests (independent of M0, can run early) |
+| T2.2 | `app/ai/image_postprocess.py`: background removal, trim/square, light/dark variants, coverage/bbox checks, ratio crop/fit, `render_logo_full`, favicons | — | done | Fixture-image tests (independent of M0, can run early) |
 | T2.3 | `app/ai/image_agent.py`: style block, prompt builder with fixed clauses, QC prompt, `qc_candidate`, `passes()` | T0.3 | todo | Prompt-clause tests; `passes()` rejects text, watermark, low score and malformed QC |
-| T2.4 | `image_agent.run_batch`: generate → postprocess → QC → regenerate failed slots once | T2.1–T2.3 | todo | Fake client + fake QC tests (fewer than n candidates, regenerate-once) |
+| T2.4 | `image_agent.run_batch`: generate → postprocess → QC → regenerate failed slots once | T2.1–T2.3 | todo | Fake client + fake QC tests (fewer than n candidates, regenerate-once). From the T2.2 review: (a) add a local-font resolver for `render_logo_full`, e.g. bundle a few OFL Google font TTFs, or it always uses Pillow's plain default font; (b) the light logo variant is the original unless the mark is very light; (c) disk writes still go through `process_generated_image` (T2.5) |
 | T2.5 | `brand_assets_service.process_generated_image()`, a new function; `process_image_bytes` untouched | — | todo | Tests; `test_brand_assets.py` unchanged and green |
 
 ### M3 — Drafts + image batches API
@@ -171,4 +171,5 @@ T2.2, T2.5, T3.2, T4.0 and T4.4 don't depend on the M0 trial, and neither does a
 | 2026-11-27 | T1.1 | done (tester PASS, reviewer APPROVE, 1 round) | 596 passed / 1 env-failure | `96a19d14` |
 | 2026-11-27 | T1.2 | done (tester PASS, reviewer APPROVE, 1 round) | 633 passed / 1 env-failure | `94dac6b8` |
 | 2026-11-27 | T1.3 | done (tester PASS, reviewer APPROVE, 1 round) | 648 passed / 1 env-failure | `d8cc35bc` |
-| 2026-11-27 | T1.4 | done (tester PASS, reviewer APPROVE, 1 round) | 654 passed / 1 env-failure | see git log |
+| 2026-11-27 | T1.4 | done (tester PASS, reviewer APPROVE, 1 round) | 654 passed / 1 env-failure | `47d1f29b` |
+| 2026-11-27 | T2.2 | done (tester PASS, reviewer APPROVE, 1 round) | 681 passed / 1 env-failure | see git log |
