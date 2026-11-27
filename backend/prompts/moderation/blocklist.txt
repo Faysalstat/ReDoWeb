@@ -1,0 +1,152 @@
+# Image-generation moderation blocklist (Phase 2, FR-P2-33).
+#
+# Read by app/ai/image_moderation.py. This file lives in a subdirectory on
+# purpose: site_generator._select_template() and prompt_template_service only
+# glob top-level prompts/*.txt, so nothing here is ever used as a design
+# template.
+#
+# Format: one term per line, `#` starts a comment, blank lines are ignored.
+# A `[section]` line switches the section for the lines below it. Terms are
+# matched case-insensitively on whole words after Unicode normalisation
+# (NFKC, casefold, zero-width characters removed, common homoglyphs and
+# digit look-alikes mapped). Punctuation inside a term is treated as a word
+# break, and a multi-word term also matches written as one word
+# ("coca-cola" matches "coca cola", "coca-cola" and "cocacola").
+#
+# Sections:
+#   [brand_distinctive]  pure lifestyle/consumer brands nobody legitimately
+#                        puts in their own business name (nike, starbucks).
+#                        Blocked anywhere in the business NAME. In the
+#                        description and style notes they only block in
+#                        look-alike phrasing (see below), so "Nike shoes
+#                        reseller" is fine but "Nike-style logo" is not.
+#   [brand_ambiguous]    brands that are also ordinary words, first names or
+#                        surnames ("Apple Pie Bakery", "Chanel Nails",
+#                        "McDonald's Plumbing"), and brands that repair
+#                        shops, resellers and agencies legitimately name
+#                        ("BMW specialist garage", "Google Ads"). Blocked
+#                        only in look-alike phrasing, in every field:
+#                        "logo like X", "similar to X", "in the style of X",
+#                        "X-style", "X-inspired", "the X logo", "X's logo".
+#   [offensive]          clearly hateful or sexual terms. Blocked anywhere,
+#                        in every field.
+#
+# When in doubt, put a brand in [brand_ambiguous]: the LLM pre-check covers
+# look-alike requests, and a false block on a real small business is worse
+# than relying on it. The list is deliberately short; it is the part that
+# still applies if the pre-check call fails.
+
+[brand_distinctive]
+nike
+adidas
+reebok
+starbucks
+coca-cola
+pepsi
+disney
+pixar
+walmart
+costco
+louis vuitton
+gucci
+prada
+versace
+burger king
+kfc
+dunkin
+red bull
+heineken
+budweiser
+lululemon
+under armour
+the north face
+
+[brand_ambiguous]
+# ordinary words, first names, surnames
+apple
+amazon
+shell
+target
+puma
+jaguar
+subway
+dove
+gap
+visa
+oracle
+meta
+uber
+tesla
+ford
+mercedes
+corona
+monster
+fanta
+sprite
+mars
+twix
+caterpillar
+mustang
+amex
+chase
+hermes
+intel
+barbie
+marvel
+chanel
+mcdonald's
+# cars, electronics, platforms, toys, services: legitimately named by repair
+# shops, resellers and agencies
+bmw
+honda
+toyota
+volkswagen
+porsche
+ferrari
+lamborghini
+harley-davidson
+rolex
+samsung
+nvidia
+playstation
+xbox
+nintendo
+lego
+mattel
+pokemon
+google
+microsoft
+facebook
+instagram
+whatsapp
+youtube
+tiktok
+snapchat
+twitter
+linkedin
+netflix
+spotify
+paypal
+mastercard
+airbnb
+ikea
+
+[offensive]
+porn
+porno
+pornography
+pornographic
+hentai
+nsfw
+xxx
+nazi
+swastika
+heil hitler
+sieg heil
+white power
+kkk
+nigger
+nigga
+faggot
+wetback
+raghead
