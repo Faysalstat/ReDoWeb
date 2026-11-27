@@ -373,7 +373,7 @@ def get_project_status(
         purchased_tiers=purchased_tiers,
         previews_expired=previews_expired,
         previews_expired_at=project.previews_expired_at,
-        page_count=tier_actions_service.latest_page_count(db, project.id),
+        page_count=tier_actions_service.latest_page_count(db, project.id, kind=project.kind),
         tier_actions={
             tier: ProjectTierActions(**actions.__dict__)
             for tier, actions in tier_actions_service.tier_actions(

@@ -170,7 +170,7 @@ def start_full_site(
     preview_job = _succeeded_preview_job(db, project, tier)
 
     _lock_project(db, project)
-    page_count = tier_actions_service.latest_page_count(db, project.id)
+    page_count = tier_actions_service.latest_page_count(db, project.id, kind=project.kind)
     full_site_job = tier_actions_service.latest_job(db, project.id, tier, "full_site")
     action = tier_actions_service.resolve_full_site_action(page_count, full_site_job)
 
@@ -212,7 +212,7 @@ def start_seo(
     preview_job = _succeeded_preview_job(db, project, tier)
 
     _lock_project(db, project)
-    page_count = tier_actions_service.latest_page_count(db, project.id)
+    page_count = tier_actions_service.latest_page_count(db, project.id, kind=project.kind)
     full_site_job = tier_actions_service.latest_job(db, project.id, tier, "full_site")
     seo_job = tier_actions_service.latest_job(db, project.id, tier, "seo")
     action = tier_actions_service.resolve_seo_action(tier, page_count, full_site_job, seo_job)

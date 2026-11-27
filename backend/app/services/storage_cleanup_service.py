@@ -191,7 +191,7 @@ def _cleanup_one(db: Session, project_id, storage_root: Path, now: datetime, cut
     plan = plan_project_cleanup(
         tier_dirs_on_disk=tier_dirs,
         purchased_tiers=purchased,
-        page_count=tier_actions_service.latest_page_count(db, project.id),
+        page_count=tier_actions_service.latest_page_count(db, project.id, kind=project.kind),
         full_site_succeeded_tiers=_full_site_succeeded_tiers(db, project.id),
     )
     freed = apply_cleanup_plan(project_root, plan, dry_run=dry_run)

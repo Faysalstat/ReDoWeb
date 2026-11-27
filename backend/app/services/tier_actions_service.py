@@ -4,16 +4,22 @@ kept separate from the DB plumbing so they're directly unit-testable --
 Project uses Postgres-only column types, so router-level tests can't run on
 the SQLite test DB (same approach as the old _resolve_download_plan)."""
 
+import json
+import logging
 import uuid
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
 
 from sqlalchemy.orm import Session
 
 from ..ai.seo_agent import SEO_TIER_KEYS
+from ..config import get_settings
 from ..models import CrawlSnapshot, CreditTransaction, GenerationJob, GenerationOutput, Project
 from . import wallet_service
 from .job_progress import latest_activity
+
+logger = logging.getLogger(__name__)
 
 ActionStatus = Literal["none", "running", "succeeded", "failed"]
 FullSiteAction = Literal["not_applicable", "running", "already_done", "start"]
@@ -97,16 +103,50 @@ def latest_succeeded_output(db: Session, project_id: uuid.UUID, tier: str, scope
     return job.output if job is not None else None
 
 
-def latest_page_count(db: Session, project_id: uuid.UUID) -> int:
+def latest_page_count(db: Session, project_id: uuid.UUID, *, kind: str | None = None) -> int:
+    """The newest crawl snapshot's page count. With no snapshot: a new-site
+    project (`kind == "new"`, passed by the caller from the Project row it
+    already holds, so this never adds a query) reads the brief's page count
+    from its metadata.json; everything else reports 1, as before."""
     snapshot = (
         db.query(CrawlSnapshot)
         .filter(CrawlSnapshot.project_id == project_id)
         .order_by(CrawlSnapshot.crawl_finished_at.desc())
         .first()
     )
-    # Defensive fallback only -- a project that's reached "ready" always has
+    if snapshot is not None:
+        return snapshot.page_count
+    if kind == "new":
+        return new_site_page_count(project_id)
+    # Defensive fallback only -- a redesign that's reached "ready" always has
     # a snapshot; this just avoids a crash if that invariant is ever broken.
-    return snapshot.page_count if snapshot is not None else 1
+    return 1
+
+
+def new_site_page_count(project_id: uuid.UUID) -> int:
+    """`page_count` from a new-site project's metadata.json (written by the
+    brief stage via brief_blueprint.build_metadata_stub), capped at
+    settings.max_pages. Missing/unreadable/invalid -> 1 with a warning."""
+    settings = get_settings()
+    path = Path(settings.storage_root) / "projects" / str(uuid.UUID(str(project_id))) / "metadata.json"
+    reason = None
+    try:
+        value = json.loads(path.read_text(encoding="utf-8")).get("page_count")
+    except FileNotFoundError:
+        value, reason = None, "missing"
+    except (OSError, ValueError, AttributeError):
+        value, reason = None, "unreadable"
+    if reason is None and (isinstance(value, bool) or not isinstance(value, int) or value < 1):
+        reason = "invalid"
+    if reason is not None:
+        logger.warning(
+            "new-site page count unavailable for project %s (%s); using 1",
+            project_id,
+            reason,
+            extra={"event": "tier_actions.page_count_fallback", "project_id": str(project_id), "reason": reason},
+        )
+        return 1
+    return min(value, settings.max_pages)
 
 
 def is_purchased(db: Session, project: Project, tier: str) -> bool:
