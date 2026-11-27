@@ -118,8 +118,8 @@ Status values: `todo` · `in_progress` · `done` · `blocked (reason)` · `user_
 ### M5 — Placeholders, empty boxes, SEO/ZIP
 | ID | Task | Deps | Status | Done when |
 |---|---|---|---|---|
-| T5.1 | Schema: `placeholder_fields` / `placeholder` (optional, with defaults) | T4.0 | todo | `test_blueprint_schema.py` still loads the old fixtures |
-| T5.2 | Mapping: obvious-fake contact values; empty testimonial/pricing/team boxes (no invented content) | T5.1, T4.1 | todo | No names, quotes or prices in empty boxes |
+| T5.1 | Schema: `placeholder_fields` / `placeholder` (optional, with defaults) | T4.0 | done | `test_blueprint_schema.py` still loads the old fixtures |
+| T5.2 | Mapping: obvious-fake contact values; empty testimonial/pricing/team boxes (no invented content) | T5.1, T4.1 | in_progress | No names, quotes or prices in empty boxes |
 | T5.3 | `render_design_md_compat` placeholder lines, only when placeholders exist | T5.1 | todo | Redesign `design.md` pin unchanged |
 | T5.4 | `seo_postprocess.blueprint_facts` skips placeholders; one-line SEO prompt note | T5.1 | todo | Placeholder phone/email absent from JSON-LD after `finalize_seo` |
 | T5.5 | ZIP (new sites only): `REPLACE-BEFORE-LAUNCH.md`, `brand/` logo files, favicons | T5.2, T2.2 | todo | Redesign ZIP file list unchanged (`test_download_service.py`) |
@@ -183,4 +183,5 @@ T2.2, T2.5, T3.2, T4.0 and T4.4 don't depend on the M0 trial, and neither does a
 | 2026-11-27 | T4.2 | done (tester PASS ×2, reviewer APPROVE ×2; word-bounded stems and fallback logging added after the first review) | 963 passed / 1 env-failure | `385e843f` |
 | 2026-11-27 | T4.3 | done (tester PASS, reviewer APPROVE, 1 round) | 977 passed / 1 env-failure | `094c2331` |
 | 2026-11-27 | T4.4 | done (tester PASS, reviewer APPROVE, 1 round) | 985 passed / 1 env-failure | `7c7d8d24` |
-| 2026-11-27 | T4.5 | done (tester PASS, reviewer APPROVE, 1 round) | 998 passed / 1 env-failure | see git log |
+| 2026-11-27 | T4.5 | done (tester PASS, reviewer APPROVE, 1 round) | 998 passed / 1 env-failure | `ec3a57a8` |
+| 2026-11-27 | T5.1 | done (tester PASS, reviewer APPROVE, 1 round) | 1006 passed / 1 env-failure | see git log |

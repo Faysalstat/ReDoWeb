@@ -13,7 +13,30 @@ already produced by crawler/assets.py -- never a full asset object, never
 fabricated by the AI review step.
 """
 
-from pydantic import BaseModel, ConfigDict
+from typing import ClassVar
+
+from pydantic import BaseModel, ConfigDict, field_validator, model_serializer, model_validator
+
+
+class _OmitsDefaultPlaceholderFields(BaseModel):
+    """Phase 2 (new-site) placeholder fields are additive and optional. So
+    that a redesign document -- which never has any placeholder -- dumps to
+    exactly the same JSON as before they existed (scraped.json/blueprint.json
+    on disk, the blueprint.json copied into generated/{tier}/full/, API
+    responses, _dedupe_items' keys), each listed field is left out of the
+    dump while it still holds its default value. Loading is unaffected: a
+    missing key simply takes the default."""
+
+    _omit_when_default: ClassVar[dict[str, object]] = {}
+
+    @model_serializer(mode="wrap")
+    def _drop_default_placeholder_fields(self, handler):
+        data = handler(self)
+        if isinstance(data, dict):
+            for name, default in self._omit_when_default.items():
+                if name in data and data[name] == default:
+                    del data[name]
+        return data
 
 
 class ColorPalette(BaseModel):
@@ -91,10 +114,36 @@ class FooterSection(BaseModel):
     copyright_text: str = ""
 
 
-class TestimonialItem(BaseModel):
+def _require_empty_placeholder(item: BaseModel, content_fields: tuple[str, ...]) -> None:
+    """A placeholder item is an empty "add your own" box (PRD FR-P2-16): it
+    may carry a `label` but never content. Enforced here so no caller can
+    attach an invented quote/name/price to something flagged placeholder.
+    Non-placeholder items keep exactly their old validation."""
+    if not getattr(item, "placeholder", False):
+        return
+    filled = [name for name in content_fields if getattr(item, name)]
+    if filled:
+        raise ValueError(f"placeholder item must not carry content: {', '.join(filled)}")
+
+
+_PLACEHOLDER_ITEM_DEFAULTS: dict[str, object] = {"placeholder": False, "label": ""}
+
+
+class TestimonialItem(_OmitsDefaultPlaceholderFields):
+    _omit_when_default: ClassVar[dict[str, object]] = _PLACEHOLDER_ITEM_DEFAULTS
+
     quote: str
     author: str = ""
     role: str = ""
+    # Phase 2 new sites only: an empty "add your own" box, with `label` as
+    # its prompt text (e.g. "Add your first testimonial here").
+    placeholder: bool = False
+    label: str = ""
+
+    @model_validator(mode="after")
+    def _placeholder_is_empty(self):
+        _require_empty_placeholder(self, ("quote", "author", "role"))
+        return self
 
 
 class GalleryItem(BaseModel):
@@ -102,17 +151,35 @@ class GalleryItem(BaseModel):
     caption: str = ""
 
 
-class TeamMember(BaseModel):
+class TeamMember(_OmitsDefaultPlaceholderFields):
+    _omit_when_default: ClassVar[dict[str, object]] = _PLACEHOLDER_ITEM_DEFAULTS
+
     name: str
     role: str = ""
     bio: str = ""
     photo: str | None = None
+    placeholder: bool = False
+    label: str = ""
+
+    @model_validator(mode="after")
+    def _placeholder_is_empty(self):
+        _require_empty_placeholder(self, ("name", "role", "bio", "photo"))
+        return self
 
 
-class PricingPlan(BaseModel):
+class PricingPlan(_OmitsDefaultPlaceholderFields):
+    _omit_when_default: ClassVar[dict[str, object]] = _PLACEHOLDER_ITEM_DEFAULTS
+
     plan: str
     price: str = ""
     features: list[str] = []
+    placeholder: bool = False
+    label: str = ""
+
+    @model_validator(mode="after")
+    def _placeholder_is_empty(self):
+        _require_empty_placeholder(self, ("plan", "price", "features"))
+        return self
 
 
 class StatItem(BaseModel):
@@ -125,12 +192,28 @@ class CredentialItem(BaseModel):
     badge_image: str | None = None
 
 
-class ContactSection(BaseModel):
+CONTACT_FIELD_NAMES = ("address", "email", "phone", "hours", "map")
+
+
+class ContactSection(_OmitsDefaultPlaceholderFields):
+    _omit_when_default: ClassVar[dict[str, object]] = {"placeholder_fields": []}
+
     address: str = ""
     email: str = ""
     phone: str = ""
     hours: str = ""
     map: str | None = None
+    # Phase 2 new sites only: which of the fields above hold an obviously
+    # fake placeholder value (PRD FR-P2-15), e.g. ["phone", "email"].
+    placeholder_fields: list[str] = []
+
+    @field_validator("placeholder_fields")
+    @classmethod
+    def _known_unique_fields(cls, value: list[str]) -> list[str]:
+        unknown = [name for name in value if name not in CONTACT_FIELD_NAMES]
+        if unknown:
+            raise ValueError(f"unknown contact field(s) in placeholder_fields: {', '.join(unknown)}")
+        return list(dict.fromkeys(value))
 
 
 class BlogItem(BaseModel):
