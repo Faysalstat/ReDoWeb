@@ -10,7 +10,9 @@ from PIL import Image
 from app.ai import brief_blueprint, font_library, site_generator
 from app.ai.blueprint_schema import BlueprintDocument
 from app.ai.brief_blueprint import (
+    PLACEHOLDER_CONTACT,
     PLACEHOLDER_DOMAIN,
+    PLACEHOLDER_LABELS,
     STYLE_CARDS,
     build_metadata_stub,
     build_scraped_document,
@@ -152,19 +154,135 @@ def test_other_pages_get_their_own_sections_and_no_invented_content():
     assert by_url["about"].about.body.startswith("Fresh sourdough")
     assert [s.title for s in by_url["services"].services_features] == ["Sourdough", "Pastries"]
     assert by_url["contact"].contact.email == "hi@bloom.test"
-    assert by_url["contact"].contact.address == ""  # never filled in for the user (T5.2 decides)
+    # Blank address -> the obvious fake, flagged (T5.2), never a real-looking one.
+    assert by_url["contact"].contact.address == PLACEHOLDER_CONTACT["address"]
+    assert "address" in by_url["contact"].contact.placeholder_fields
     assert by_url["faq"].faq == []
-    for key in ("pricing", "team", "testimonials"):
-        sections = by_url[key]
-        assert sections.pricing == [] and sections.team == [] and sections.testimonials == []
     for sections in by_url.values():
         assert sections.stats_social_proof == [] and sections.credentials_awards == []
+        assert sections.blog_news == []
 
 
-def test_contact_is_empty_without_contact_answers():
-    doc = _build(_answers(contact=None, contact_later=True, pages=["contact"]))
+# --- placeholders (T5.2, FR-P2-15/16/17) ------------------------------------
+
+
+def test_placeholder_values_are_exactly_the_prd_strings():
+    assert PLACEHOLDER_CONTACT == {
+        "address": "123 Your Street, Your City",
+        "email": "hello@yourbusiness.com",
+        "phone": "+1 (555) 000-0000",
+        "hours": "Mon–Fri 9:00–17:00",
+    }
+    assert PLACEHOLDER_LABELS == {
+        "testimonials": "Add your first testimonial here",
+        "pricing": "Add your plans and prices here",
+        "team": "Add a team member here",
+    }
+    # Never a realistic-looking number: the 555 fiction prefix and all zeros.
+    assert "555" in PLACEHOLDER_CONTACT["phone"] and "000-0000" in PLACEHOLDER_CONTACT["phone"]
+
+
+@pytest.mark.parametrize("contact", [None, {"social_links": ["https://www.instagram.com/bloom"]}])
+def test_contact_later_fakes_all_four_fields_and_lists_them(contact):
+    doc = _build(_answers(contact=contact, contact_later=True, pages=["contact"], custom_page=None))
+    assert len(doc.pages) == 2  # home + contact: the two pages with a contact block
     for page in doc.pages:
-        assert page.sections.contact.model_dump() == {"address": "", "email": "", "phone": "", "hours": "", "map": None}
+        block = page.sections.contact
+        assert block.model_dump() == {
+            **PLACEHOLDER_CONTACT,
+            "map": None,
+            "placeholder_fields": ["address", "email", "phone", "hours"],
+        }
+
+
+def test_blank_contact_without_later_is_also_faked():
+    doc = _build(_answers(contact=None, contact_later=None))
+    assert doc.pages[0].sections.contact.placeholder_fields == ["address", "email", "phone", "hours"]
+
+
+def test_partial_contact_fakes_only_the_blanks_and_keeps_user_values():
+    doc = _build(_answers(pages=["contact"], custom_page=None, contact_later=True))
+    for page in doc.pages:  # home + contact
+        block = page.sections.contact
+        assert block.phone == "+44 20 7946 0000"
+        assert block.email == "hi@bloom.test"
+        assert block.address == PLACEHOLDER_CONTACT["address"]
+        assert block.hours == PLACEHOLDER_CONTACT["hours"]
+        assert block.placeholder_fields == ["address", "hours"]
+        assert block.map is None
+
+
+def test_fully_given_contact_has_no_placeholders():
+    contact = {"phone": "020 1234", "email": "a@b.test", "address": "1 Mill Lane", "hours": "Daily 8-4"}
+    block = _build(_answers(contact=contact)).pages[0].sections.contact
+    assert block.placeholder_fields == []
+    assert "placeholder_fields" not in block.model_dump()  # omitted when default (T5.1)
+    assert (block.phone, block.email, block.address, block.hours) == ("020 1234", "a@b.test", "1 Mill Lane", "Daily 8-4")
+
+
+def test_social_links_are_never_invented():
+    doc = _build(_answers(contact=None, contact_later=True))
+    assert doc.pages[0].sections.footer.social_links == []
+
+
+@pytest.mark.parametrize(
+    "goal, pages, expected",
+    [
+        ("call", ["contact"], "/contact"),
+        ("call", None, ""),
+        ("contact", None, ""),
+        ("book", ["contact"], "/contact"),
+    ],
+)
+def test_cta_never_points_at_a_placeholder(goal, pages, expected):
+    doc = _build(_answers(goal=goal, pages=pages, custom_page=None, contact=None, contact_later=True))
+    home = doc.pages[0].sections
+    for href in (home.hero.cta_href, home.cta_section.cta_href):
+        assert href == expected
+        assert "555" not in href and "yourbusiness" not in href
+
+
+def test_call_goal_with_placeholder_phone_falls_back_to_user_email():
+    doc = _build(_answers(goal="call", pages=None, custom_page=None, contact={"email": "hi@bloom.test"}))
+    home = doc.pages[0].sections
+    assert home.contact.phone == PLACEHOLDER_CONTACT["phone"]
+    assert home.hero.cta_href == "mailto:hi@bloom.test"
+
+
+def test_ticked_testimonials_pricing_team_get_one_empty_box_each():
+    doc = _build(_answers(pages=["pricing", "team", "testimonials"], custom_page=None))
+    by_url = {p.page_url.rsplit("/", 1)[1]: p.sections for p in doc.pages}
+    (testimonial,) = by_url["testimonials"].testimonials
+    assert testimonial.placeholder and testimonial.label == PLACEHOLDER_LABELS["testimonials"]
+    assert (testimonial.quote, testimonial.author, testimonial.role) == ("", "", "")
+    (plan,) = by_url["pricing"].pricing
+    assert plan.placeholder and plan.label == PLACEHOLDER_LABELS["pricing"]
+    assert (plan.plan, plan.price, plan.features) == ("", "", [])
+    (member,) = by_url["team"].team
+    assert member.placeholder and member.label == PLACEHOLDER_LABELS["team"]
+    assert (member.name, member.role, member.bio, member.photo) == ("", "", "", None)
+    # Each box only on its own page -- never on home or another page.
+    for slug, sections in by_url.items():
+        assert len(sections.testimonials) == (slug == "testimonials")
+        assert len(sections.pricing) == (slug == "pricing")
+        assert len(sections.team) == (slug == "team")
+
+
+def test_unticked_pages_get_no_placeholder_items():
+    doc = _build()  # default pages: no pricing/team/testimonials
+    for page in doc.pages:
+        assert page.sections.testimonials == [] and page.sections.pricing == [] and page.sections.team == []
+
+
+def test_document_with_placeholders_round_trips_through_json():
+    doc = _build(_answers(pages=["contact", "pricing", "team", "testimonials"], contact=None, contact_later=True))
+    again = BlueprintDocument.model_validate_json(doc.model_dump_json())
+    assert again == doc
+    dumped = json.loads(doc.model_dump_json())
+    pricing_page = next(p for p in dumped["pages"] if p["page_url"].endswith("/pricing"))
+    assert pricing_page["sections"]["pricing"] == [
+        {"plan": "", "price": "", "features": [], "placeholder": True, "label": PLACEHOLDER_LABELS["pricing"]}
+    ]
 
 
 def test_section_images_matched_to_services_then_about_then_gallery():

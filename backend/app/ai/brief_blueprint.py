@@ -8,10 +8,16 @@ Rules this module keeps in code, not in a prompt:
 - **Colors are never chosen by AI** (FR-P2-14): the user's colors win, then
   the logo's pixel colors (`color_extraction.extract_colors_from_image`, the
   same fallback blueprint_extraction.py uses), then the style card palette.
-- **Only facts from the brief** go into the document. Sections the brief
-  has nothing for (FAQ, pricing, team, testimonials, unknown contact
-  fields) stay at their empty defaults. Placeholders / empty boxes are a
-  later step (T5.2), not this module.
+- **Only facts from the brief** go into the document, plus two kinds of
+  flagged placeholder (FR-P2-15/16/17), never anything realistic-looking:
+  - contact phone/email/address/hours the user left blank (or skipped via
+    "I'll change them later") get the obviously fake PLACEHOLDER_CONTACT
+    values and are listed in `ContactSection.placeholder_fields`; `map` and
+    social links are never invented;
+  - a ticked Testimonials / Pricing / Team page gets exactly one empty
+    `placeholder=True` item carrying only a PLACEHOLDER_LABELS label. These
+    boxes go on that page only, never on home.
+  FAQ, stats, credentials and blog stay at their empty defaults.
 - **Every ticked page is present** (FR-P2-12), each with a synthetic
   `page_url` (`https://{domain or example.invalid}/{slug}`) so the full-site
   build's file naming (`site_generator._page_output_filename`) works
@@ -47,12 +53,31 @@ from .blueprint_schema import (
     PageBlueprint,
     PageImage,
     PageSections,
+    PricingPlan,
     ServiceItem,
     SocialLink,
+    TeamMember,
+    TestimonialItem,
 )
 from .color_extraction import extract_colors_from_image
 
 PLACEHOLDER_DOMAIN = "example.invalid"
+
+# PRD-phase2 FR-P2-15, exact strings: obviously fake, never realistic. The
+# 555 prefix is reserved for fiction. Key order = ContactSection field order.
+PLACEHOLDER_CONTACT: dict[str, str] = {
+    "address": "123 Your Street, Your City",
+    "email": "hello@yourbusiness.com",
+    "phone": "+1 (555) 000-0000",
+    "hours": "Mon–Fri 9:00–17:00",
+}
+# FR-P2-16: the prompt text of each empty "add your own" box, keyed by the
+# PageSections field it goes into.
+PLACEHOLDER_LABELS: dict[str, str] = {
+    "testimonials": "Add your first testimonial here",
+    "pricing": "Add your plans and prices here",
+    "team": "Add a team member here",
+}
 DEFAULT_STYLE_CARD = "modern"
 
 # palette: primary/secondary/accent; fonts must be names font_library
@@ -196,23 +221,49 @@ def _social_links(urls: list[str] | None) -> list[SocialLink]:
     return links
 
 
-def _contact_section(answers: NewSiteAnswers) -> ContactSection:
-    """Only what the user typed; blanks stay blank (placeholders are T5.2)."""
+def _user_contact_value(answers: NewSiteAnswers, field: str) -> str:
+    """What the user actually typed for a contact field ("" if blank). Only
+    this feeds links (CTA tel:/mailto:) -- never a placeholder value."""
     contact = answers.contact
-    if contact is None:
-        return ContactSection()
-    return ContactSection(
-        address=contact.address or "",
-        email=contact.email or "",
-        phone=contact.phone or "",
-        hours=contact.hours or "",
-    )
+    return ((getattr(contact, field) if contact else None) or "").strip()
+
+
+def _contact_section(answers: NewSiteAnswers) -> ContactSection:
+    """User-typed values are kept as-is. Every one of phone/email/address/
+    hours the user left blank -- whether or not they ticked "I'll change them
+    later" (`contact_later`) -- gets its obvious-fake value from
+    PLACEHOLDER_CONTACT and is listed in `placeholder_fields` (FR-P2-15).
+    `map` is never placeholdered; it stays empty."""
+    values: dict[str, str] = {}
+    placeholder_fields: list[str] = []
+    for field, fake in PLACEHOLDER_CONTACT.items():
+        given = _user_contact_value(answers, field)
+        if given:
+            values[field] = given
+        else:
+            values[field] = fake
+            placeholder_fields.append(field)
+    return ContactSection(**values, placeholder_fields=placeholder_fields)
+
+
+def _placeholder_items(key: str) -> dict[str, list]:
+    """The single empty "add your own" box a ticked testimonials / pricing /
+    team page gets (FR-P2-16). Built through the constructors so the schema's
+    emptiness validator runs. Every other page gets nothing."""
+    if key == "testimonials":
+        return {"testimonials": [TestimonialItem(quote="", placeholder=True, label=PLACEHOLDER_LABELS["testimonials"])]}
+    if key == "pricing":
+        return {"pricing": [PricingPlan(plan="", placeholder=True, label=PLACEHOLDER_LABELS["pricing"])]}
+    if key == "team":
+        return {"team": [TeamMember(name="", placeholder=True, label=PLACEHOLDER_LABELS["team"])]}
+    return {}
 
 
 def _cta_href(answers: NewSiteAnswers, has_contact_page: bool) -> str:
-    contact = answers.contact
-    phone = (contact.phone if contact else None) or ""
-    email = (contact.email if contact else None) or ""
+    # Reads the user's own answers, not the ContactSection, so a placeholder
+    # phone/email can never become a tel:/mailto: link.
+    phone = _user_contact_value(answers, "phone")
+    email = _user_contact_value(answers, "email")
     if answers.goal == "call" and phone:
         return "tel:" + re.sub(r"[^\d+]", "", phone)
     if has_contact_page:
@@ -305,7 +356,7 @@ def build_scraped_document(
                 cta_href=cta_href,
             )
             # Home shows contact details too, so a one-page site keeps them.
-            sections.contact = contact.model_copy()
+            sections.contact = contact.model_copy(deep=True)
             if hero_path:
                 all_images.append(PageImage(path=hero_path, alt=name))
             all_images += [PageImage(path=img["path"], alt=img["alt"]) for img in images]
@@ -316,12 +367,16 @@ def build_scraped_document(
             elif key == "services":
                 sections.services_features = [s.model_copy() for s in services]
             elif key == "contact":
-                sections.contact = contact.model_copy()
+                sections.contact = contact.model_copy(deep=True)
             elif key == "gallery":
                 sections.gallery_portfolio = [GalleryItem(image=img["path"], caption=img["alt"]) for img in images]
             elif key == CUSTOM_PAGE_KEY:
                 sections.additional_sections = [AdditionalSection(key=slug, title=label)]
-            # faq / pricing / team / testimonials: left empty on purpose.
+            else:
+                # testimonials / pricing / team: one empty "add your own" box
+                # on their own page only (never on home). faq stays empty.
+                for field, items in _placeholder_items(key).items():
+                    setattr(sections, field, items)
             if key in ("about", "services", "gallery"):
                 all_images = [PageImage(path=img["path"], alt=img["alt"]) for img in images]
         page_url = f"https://{host}/{slug}"
