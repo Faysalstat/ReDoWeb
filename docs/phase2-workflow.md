@@ -40,7 +40,7 @@ Command (from `backend/`, PowerShell):
 ```
 $env:REDOWEBS_OPENROUTER_API_KEY="disabled-for-tests"; .\venv\Scripts\python.exe -m pytest -q -p no:cacheprovider
 ```
-Result: **590 passed, 1 failed.**
+Result at the start of Phase 2: **590 passed, 1 failed.** The current passed count is the latest row in the Log at the end of this file. Each task must match or beat it.
 
 Known environment-only failure, not a regression: `tests/test_billing_router.py::test_billing_config_is_public_and_reports_disabled_without_credentials`. It reads the real PayPal credentials from `backend/.env`, so it reports `enabled: True`. A task passes when there are no failures beyond this one and the passed count only goes up.
 
@@ -121,8 +121,8 @@ Status values: `todo` · `in_progress` · `done` · `blocked (reason)` · `user_
 | T5.1 | Schema: `placeholder_fields` / `placeholder` (optional, with defaults) | T4.0 | done | `test_blueprint_schema.py` still loads the old fixtures |
 | T5.2 | Mapping: obvious-fake contact values; empty testimonial/pricing/team boxes (no invented content) | T5.1, T4.1 | done | No names, quotes or prices in empty boxes |
 | T5.3 | `render_design_md_compat` placeholder lines, only when placeholders exist | T5.1 | done | Redesign `design.md` pin unchanged. From the T5.2 review (required): today the fake email/phone/address render as plain "Email: …" lines (`blueprint_legacy_compat.py:134-141`). Mark them as placeholders and tell the generator to show them as visibly sample text, **never as `mailto:`/`tel:` links**. Empty testimonial/pricing/team boxes render as visibly empty "add your own" boxes |
-| T5.4 | `seo_postprocess.blueprint_facts` skips placeholders; one-line SEO prompt note | T5.1 | in_progress | Placeholder phone/email absent from JSON-LD after `finalize_seo`. From the T5.2 review (required): `seo_postprocess.py:244-249` builds allowed facts from `sections.contact.*` and ignores `placeholder_fields`, so fakes currently pass the no-fabrication check. Exclude listed fields, and ignore `placeholder=True` items. Optional hardening: a code guard so `cta_href` from the new-site review can't introduce a `tel:`/`mailto:` that isn't in the user's answers |
-| T5.5 | ZIP (new sites only): `REPLACE-BEFORE-LAUNCH.md`, `brand/` logo files, favicons | T5.2, T2.2 | todo | Redesign ZIP file list unchanged (`test_download_service.py`) |
+| T5.4 | `seo_postprocess.blueprint_facts` skips placeholders; one-line SEO prompt note | T5.1 | done | Placeholder phone/email absent from JSON-LD after `finalize_seo`. From the T5.2 review (required): `seo_postprocess.py:244-249` builds allowed facts from `sections.contact.*` and ignores `placeholder_fields`, so fakes currently pass the no-fabrication check. Exclude listed fields, and ignore `placeholder=True` items. Optional hardening: a code guard so `cta_href` from the new-site review can't introduce a `tel:`/`mailto:` that isn't in the user's answers |
+| T5.5 | ZIP (new sites only): `REPLACE-BEFORE-LAUNCH.md`, `brand/` logo files, favicons | T5.2, T2.2 | in_progress | Redesign ZIP file list unchanged (`test_download_service.py`). From the T5.4 review (required): run the placeholder `tel:`/`mailto:` unlink (move `seo_postprocess._unlink_placeholder_contacts` and its inputs into a shared helper) on the ZIP contents for `kind == "new"`, so tiers and downloads that skipped SEO are covered too |
 
 ### M6 — client-ng UI
 | ID | Task | Deps | Status | Done when |
@@ -186,4 +186,5 @@ T2.2, T2.5, T3.2, T4.0 and T4.4 don't depend on the M0 trial, and neither does a
 | 2026-11-27 | T4.5 | done (tester PASS, reviewer APPROVE, 1 round) | 998 passed / 1 env-failure | `ec3a57a8` |
 | 2026-11-27 | T5.1 | done (tester PASS, reviewer APPROVE, 1 round) | 1006 passed / 1 env-failure | `e0a90a6a` |
 | 2026-11-27 | T5.2 | done (tester PASS, reviewer APPROVE, 1 round). Every new site's home page shows the fake contact block until the user fills it in (interview decision) | 1020 passed / 1 env-failure | `47f62798` |
-| 2026-11-27 | T5.3 | done (tester PASS, reviewer APPROVE, 1 round). Hours-only fake contact is dropped on purpose (the Contact section needs email, phone or address) | 1028 passed / 1 env-failure | see git log |
+| 2026-11-27 | T5.3 | done (tester PASS, reviewer APPROVE, 1 round). Hours-only fake contact is dropped on purpose (the Contact section needs email, phone or address) | 1028 passed / 1 env-failure | `d14486f0` |
+| 2026-11-27 | T5.4 | done (tester PASS, reviewer APPROVE, 1 round) | 1042 passed / 1 env-failure | see git log |

@@ -22,7 +22,7 @@ from .blueprint_schema import BlueprintDocument
 from .errors import IterationLimitError
 from .seo_tools import ALL_SEO_TOOL_SCHEMAS, build_page_outline, make_structured_seo_dispatch
 from .postprocess import page_url, site_origin_from_url  # noqa: F401 -- re-exported for callers
-from .seo_postprocess import audit_seo, finalize_seo, html_pages
+from .seo_postprocess import audit_seo, blueprint_has_placeholders, finalize_seo, html_pages
 from .site_generator import PROMPTS_DIR, _run_agent_loop
 
 # Hardcoded on purpose (user decision 2026-10-05) -- the backend is the only
@@ -34,6 +34,13 @@ SEO_PROMPT_PATH = PROMPTS_DIR / "seo" / "seo_agent_prompt.md"
 SEO_TRACE_FILENAME = "_debug_trace_seo.json"
 
 _HEADING_RE = re.compile(r"^h[1-6]$")
+
+# Appended to the first message only for a new site whose blueprint has
+# placeholders (PRD FR-P2-18), so a redesign's message is unchanged.
+PLACEHOLDER_NOTE = (
+    "Note: blueprint values marked PLACEHOLDER and EMPTY BOX boxes are sample content the owner will "
+    "replace, not facts -- never use them in structured data, titles, meta descriptions or links."
+)
 
 # The SEO job's steps, as [start, end) shares of the overall progress bar.
 # Shared with workers/tasks_seo.py (which owns "prepare" and "save").
@@ -228,6 +235,7 @@ def _build_user_message(
         + ("\n\n" + "\n".join(duplicates) if duplicates else "")
         + "\n\n## Business blueprint (the ONLY source of facts you may use)\n\n"
         + render_design_md_compat(blueprint)
+        + ("\n\n" + PLACEHOLDER_NOTE if blueprint_has_placeholders(blueprint) else "")
         + "\n\nFix every page now."
     )
 
@@ -344,6 +352,8 @@ def run_seo_pass(
     finalize_report = finalize_seo(output_dir, blueprint, site_origin)
     for line in _finalize_summary(finalize_report):
         progress.log(line)
+    for warning in finalize_report.get("placeholder_marker_warnings", []):
+        progress.log(warning, "warning")
     remaining = sum(len(issues) for issues in finalize_report["remaining_issues"].values())
     if remaining:
         progress.log(f"{remaining} issue(s) left for review (see the report)", "warning")
@@ -383,6 +393,10 @@ def _finalize_summary(report: dict) -> list[str]:
         )
     if report.get("jsonld_dropped_invalid"):
         lines.append(f"Dropped invalid structured data on {', '.join(report['jsonld_dropped_invalid'])}")
+    if report.get("placeholder_links_removed"):
+        lines.append(
+            f"Unlinked {len(report['placeholder_links_removed'])} phone/email link(s) to placeholder contact details"
+        )
     if report.get("scripts_deferred"):
         lines.append(f"Deferred {len(report['scripts_deferred'])} script(s) for faster loading")
     lines.append("Wrote " + ", ".join(report.get("files_written", [])))

@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup, Tag
 
+from .blueprint_legacy_compat import EMPTY_BOX_MARKER, PLACEHOLDER_CONTACT_MARKER
 from .blueprint_schema import BlueprintDocument
 from .postprocess import page_url
 from .site_consistency import _collect_selectors
@@ -234,23 +235,58 @@ def _digits(value: str) -> str:
     return re.sub(r"\D", "", str(value))
 
 
+def _real_items(items: list) -> list:
+    # A placeholder=True item is an empty "add your own" box (new sites
+    # only), not something the site states.
+    return [item for item in items if not getattr(item, "placeholder", False)]
+
+
 def blueprint_facts(blueprint: BlueprintDocument) -> dict:
     """What the original site actually stated -- the only facts structured
-    data may claim."""
+    data may claim. Placeholder contact values (`placeholder_fields`) and
+    placeholder boxes are new-site sample content, never facts; a redesign
+    blueprint has neither, so its facts are unchanged."""
     phones, emails, addresses = set(), set(), []
     has = {"testimonials": False, "pricing": False, "credentials": False}
     for page in blueprint.pages:
         sections = page.sections
-        if sections.contact.phone:
+        fake = set(sections.contact.placeholder_fields)
+        if sections.contact.phone and "phone" not in fake:
             phones.add(_digits(sections.contact.phone))
-        if sections.contact.email:
+        if sections.contact.email and "email" not in fake:
             emails.add(sections.contact.email.strip().lower())
-        if sections.contact.address:
+        if sections.contact.address and "address" not in fake:
             addresses.append(_norm_text(sections.contact.address))
-        has["testimonials"] |= bool(sections.testimonials)
-        has["pricing"] |= bool(sections.pricing)
+        has["testimonials"] |= bool(_real_items(sections.testimonials))
+        has["pricing"] |= bool(_real_items(sections.pricing))
         has["credentials"] |= bool(sections.credentials_awards)
     return {"phones": {p for p in phones if p}, "emails": emails, "address_text": " ".join(addresses), **has}
+
+
+def placeholder_contact_values(blueprint: BlueprintDocument) -> dict:
+    """The fake phone numbers (digits only) and emails (lowercased) a new
+    site's blueprint carries in `placeholder_fields`. Empty for a redesign."""
+    phones, emails = set(), set()
+    for page in blueprint.pages:
+        contact = page.sections.contact
+        if contact.phone and "phone" in contact.placeholder_fields and _digits(contact.phone):
+            phones.add(_digits(contact.phone))
+        if contact.email and "email" in contact.placeholder_fields:
+            emails.add(contact.email.strip().lower())
+    return {"phones": phones, "emails": emails}
+
+
+def blueprint_has_placeholders(blueprint: BlueprintDocument) -> bool:
+    """True when any page has a placeholder contact field or an empty
+    placeholder box -- i.e. only ever for a new site."""
+    for page in blueprint.pages:
+        sections = page.sections
+        if sections.contact.placeholder_fields:
+            return True
+        for items in (sections.testimonials, sections.pricing, sections.team):
+            if any(getattr(item, "placeholder", False) for item in items):
+                return True
+    return False
 
 
 def _contact_value_known(key: str, value, facts: dict) -> bool:
@@ -310,6 +346,57 @@ def _fix_jsonld(soup: BeautifulSoup, facts: dict, report: dict, page_name: str) 
             report["jsonld_fields_removed"] += [f"{page_name}: {r}" for r in removed]
             changed = True
     return changed
+
+
+# ---------------------------------------------------------------------------
+# New-site placeholders (PRD FR-P2-15/18). Only run when the blueprint has a
+# placeholder, so a redesign's report and pages are unchanged.
+# ---------------------------------------------------------------------------
+
+# The design.md marker tokens (blueprint_legacy_compat) -- instructions to
+# the generator that should never reach the visible page. Both rendered
+# markers start with one of these ("PLACEHOLDER -- show as ...",
+# "EMPTY BOX -- render ..."), so a leaked marker warns once per kind.
+_PLACEHOLDER_MARKER_TOKENS = (
+    PLACEHOLDER_CONTACT_MARKER.split(" -- ", 1)[0] + " --",
+    f"{EMPTY_BOX_MARKER} --",
+)
+
+
+def _is_placeholder_target(href: str, placeholders: dict, facts: dict) -> bool:
+    scheme, _, target = href.strip().partition(":")
+    scheme = scheme.lower()
+    if scheme == "tel":
+        digits = _digits(target)
+        if len(digits) < 7 or digits in facts["phones"]:
+            return False
+        return any(digits[-7:] == p[-7:] for p in placeholders["phones"])
+    if scheme == "mailto":
+        email = target.split("?", 1)[0].strip().lower()
+        return bool(email) and email in placeholders["emails"] and email not in facts["emails"]
+    return False
+
+
+def _unlink_placeholder_contacts(soup: BeautifulSoup, placeholders: dict, facts: dict, report: dict, page_name: str) -> bool:
+    """A tel:/mailto: link to a fake placeholder value would dial/mail a
+    number nobody owns: replace the <a> with its contents (the visible
+    sample text stays)."""
+    changed = False
+    for link in soup.find_all("a", href=True):
+        href = link["href"]
+        if _is_placeholder_target(href, placeholders, facts):
+            link.unwrap()
+            report["placeholder_links_removed"].append(f"{page_name}: {href}")
+            changed = True
+    return changed
+
+
+def _placeholder_marker_warnings(html: str, page_name: str) -> list[str]:
+    return [
+        f'{page_name}: design.md marker "{token}" left in the page'
+        for token in _PLACEHOLDER_MARKER_TOKENS
+        if token in html
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -696,10 +783,18 @@ def finalize_seo(output_dir: Path, blueprint: BlueprintDocument, site_origin: st
         "images_optimized": optimize_images(output_dir / "images"),
     }
     facts = blueprint_facts(blueprint)
+    new_site_placeholders = blueprint_has_placeholders(blueprint)
+    if new_site_placeholders:
+        placeholders = placeholder_contact_values(blueprint)
+        report["placeholder_links_removed"] = []
+        report["placeholder_marker_warnings"] = []
     for page in html_pages(output_dir):
         soup = _soup(page)
         changed = _fix_head(output_dir, page, soup, blueprint, site_origin, report)
         changed |= _fix_jsonld(soup, facts, report, page.name)
+        if new_site_placeholders:
+            changed |= _unlink_placeholder_contacts(soup, placeholders, facts, report, page.name)
+            report["placeholder_marker_warnings"] += _placeholder_marker_warnings(str(soup), page.name)
         changed |= _fix_performance(output_dir, page, soup, report)
         changed |= _ensure_img_height_guard(output_dir, page, soup)
         if changed:
