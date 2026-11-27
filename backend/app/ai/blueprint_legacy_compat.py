@@ -92,26 +92,32 @@ def _render_sections(sections: PageSections) -> list[str]:
             lines.append(f"CTA: {sections.cta_section.cta_text} ({sections.cta_section.cta_href})")
         lines.append("")
 
-    if sections.testimonials:
+    testimonials, empty_testimonials = _split_placeholders(sections.testimonials)
+    if testimonials:
         lines.append("### Testimonials")
-        for item in sections.testimonials:
+        for item in testimonials:
             attribution = f" -- {item.author}" if item.author else ""
             lines.append(f'- "{item.quote}"{attribution}')
         lines.append("")
+    lines.extend(_render_empty_boxes("Testimonials", "no quotes, names or ratings", empty_testimonials))
 
-    if sections.team:
+    team, empty_team = _split_placeholders(sections.team)
+    if team:
         lines.append("### Team")
-        for member in sections.team:
+        for member in team:
             role = f" ({member.role})" if member.role else ""
             lines.append(f"- **{member.name}**{role}: {member.bio}" if member.bio else f"- **{member.name}**{role}")
         lines.append("")
+    lines.extend(_render_empty_boxes("Team", "no names, roles, bios or photos", empty_team))
 
-    if sections.pricing:
+    pricing, empty_pricing = _split_placeholders(sections.pricing)
+    if pricing:
         lines.append("### Pricing")
-        for plan in sections.pricing:
+        for plan in pricing:
             features = ", ".join(plan.features)
             lines.append(f"- **{plan.plan}** ({plan.price}): {features}" if plan.price else f"- **{plan.plan}**: {features}")
         lines.append("")
+    lines.extend(_render_empty_boxes("Pricing", "no plan names, prices or features", empty_pricing))
 
     if sections.stats_social_proof:
         lines.append("### By The Numbers")
@@ -133,14 +139,15 @@ def _render_sections(sections: PageSections) -> list[str]:
 
     if sections.contact.email or sections.contact.phone or sections.contact.address:
         lines.append("### Contact")
+        placeholder_fields = sections.contact.placeholder_fields
         if sections.contact.email:
-            lines.append(f"- Email: {sections.contact.email}")
+            lines.append(_contact_line("Email", "email", sections.contact.email, placeholder_fields))
         if sections.contact.phone:
-            lines.append(f"- Phone: {sections.contact.phone}")
+            lines.append(_contact_line("Phone", "phone", sections.contact.phone, placeholder_fields))
         if sections.contact.address:
-            lines.append(f"- Address: {sections.contact.address}")
+            lines.append(_contact_line("Address", "address", sections.contact.address, placeholder_fields))
         if sections.contact.hours:
-            lines.append(f"- Hours: {sections.contact.hours}")
+            lines.append(_contact_line("Hours", "hours", sections.contact.hours, placeholder_fields))
         lines.append("")
 
     if sections.gallery_portfolio:
@@ -174,4 +181,44 @@ def _render_sections(sections: PageSections) -> list[str]:
             lines.append(sections.footer.copyright_text)
         lines.append("")
 
+    return lines
+
+
+# --- Phase 2 (new-site) placeholder markers -----------------------------------
+# A redesign document never has a placeholder (no placeholder_fields, no
+# placeholder=True item), so none of the code below changes its output
+# (pinned in tests/test_redesign_pins.py). For a new site the markers are
+# fixed, greppable tokens -- PLACEHOLDER and EMPTY BOX -- that
+# site_generator.NEW_SITE_ADDENDUM tells the model how to render (PRD
+# FR-P2-15/16, Appendix E #3). Driven only by the schema flags, never by
+# matching the fake values' text.
+
+PLACEHOLDER_CONTACT_MARKER = "PLACEHOLDER -- show as greyed sample text, do not link"
+EMPTY_BOX_MARKER = "EMPTY BOX"
+_DEFAULT_BOX_LABEL = "Add your own here"
+
+
+def _contact_line(label: str, field: str, value: str, placeholder_fields: list[str]) -> str:
+    if field in placeholder_fields:
+        return f"- {label} ({PLACEHOLDER_CONTACT_MARKER}): {value}"
+    return f"- {label}: {value}"
+
+
+def _split_placeholders(items: list) -> tuple[list, list]:
+    real = [item for item in items if not getattr(item, "placeholder", False)]
+    empty = [item for item in items if getattr(item, "placeholder", False)]
+    return real, empty
+
+
+def _render_empty_boxes(title: str, no_content: str, items: list) -> list[str]:
+    if not items:
+        return []
+    count = "one" if len(items) == 1 else str(len(items))
+    lines = [
+        f'### {title} ({EMPTY_BOX_MARKER} -- render {count} dashed "add your own" '
+        f"box{'' if len(items) == 1 else 'es'} with this label, {no_content})"
+    ]
+    for item in items:
+        lines.append(f"- Box label: {item.label or _DEFAULT_BOX_LABEL}")
+    lines.append("")
     return lines

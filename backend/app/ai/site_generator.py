@@ -78,6 +78,7 @@ NEW_SITE_ADDENDUM = """- This is a brand-new website for a business that has no 
 - If the user message lists a dark-background logo (images/brand-logo-dark.*), use it on dark headers, footers and sections and use images/brand-logo.* on light ones, so the logo always contrasts with what is behind it.
 - Use only the provided image files listed in the user message -- no stock photos, placeholder services or invented image paths. Where no provided image fits, use a colour or CSS treatment instead.
 - The page URLs in the content below are internal page identifiers, not live addresses (the domain may be the placeholder example.invalid). Link between pages with relative links to each page's .html file, named after the URL path (e.g. .../about -> about.html; the home page is index.html). Never write example.invalid anywhere -- not in links, not in <link rel="canonical">, not in og:url or any other meta tag; leave canonical and og:url out rather than guessing an address.
+- Content marked PLACEHOLDER or EMPTY BOX below is sample filler the owner will replace, and must look like it: give it a dashed outline, muted colours and a small "Sample" badge. Show a PLACEHOLDER contact value as plain greyed text only -- never put it in a mailto:, tel: or any other link, form action or JSON-LD. Render each EMPTY BOX as one visibly empty box showing just its "Box label" text -- never invent quotes, names, prices, plans or photos to fill it.
 """
 
 

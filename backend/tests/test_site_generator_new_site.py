@@ -138,6 +138,19 @@ def test_new_site_addendum_covers_logo_symbol_dark_logo_and_placeholder_urls():
     assert "no stock photos" in addendum
 
 
+def test_new_site_addendum_explains_placeholder_and_empty_box_markers():
+    """T5.3: design.md marks fake contact values PLACEHOLDER and empty
+    testimonial/pricing/team boxes EMPTY BOX; the new-site addendum (never the
+    redesign constants) says how to render them."""
+    addendum = site_generator.NEW_SITE_ADDENDUM
+    assert "PLACEHOLDER" in addendum and "EMPTY BOX" in addendum
+    assert "dashed outline" in addendum and '"Sample" badge' in addendum
+    assert "never put it in a mailto:, tel:" in addendum
+    assert "never invent quotes, names, prices" in addendum
+    for redesign in (site_generator.TECH_CONSTRAINTS, site_generator.FULL_SITE_TECH_CONSTRAINTS):
+        assert "PLACEHOLDER" not in redesign and "EMPTY BOX" not in redesign
+
+
 def test_new_site_variant_refuses_text_without_the_sentence():
     with pytest.raises(RuntimeError):
         site_generator._new_site_variant("no images sentence here")
