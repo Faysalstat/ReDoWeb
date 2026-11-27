@@ -48,6 +48,8 @@ ADMIN_ROUTES = [
     ("PUT", "/api/v1/admin/cost-gate/threshold"),
     ("GET", "/api/v1/admin/cost-gate/usd-per-credit"),
     ("PUT", "/api/v1/admin/cost-gate/usd-per-credit"),
+    ("GET", "/api/v1/admin/cost-gate/phase2-settings"),
+    ("PUT", "/api/v1/admin/cost-gate/phase2-settings"),
     ("GET", "/api/v1/admin/credit-packs"),
     ("POST", "/api/v1/admin/credit-packs"),
     ("PUT", "/api/v1/admin/credit-packs/11111111-1111-1111-1111-111111111111"),

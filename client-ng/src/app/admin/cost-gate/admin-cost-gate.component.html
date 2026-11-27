@@ -69,5 +69,46 @@
         </button>
       </div>
     }
+
+    <h2 class="display" style="font-size: 20px; margin-top: calc(1.5 * var(--leading))">New-site &amp; images</h2>
+    <p class="sub">Prices and limits for new-site generation and AI images. Only changed values are saved.</p>
+    @if (phase2(); as p2) {
+      @for (f of phase2Fields; track f.key) {
+        <div class="field" style="margin-top: var(--space-3)">
+          <label [for]="'p2-' + f.key">{{ f.label }}</label>
+          <div class="row" style="gap: var(--space-2); align-items: center; flex-wrap: wrap">
+            <input
+              class="input"
+              type="number"
+              [id]="'p2-' + f.key"
+              [min]="f.min"
+              [max]="f.max"
+              [step]="f.step"
+              style="width: 160px"
+              [ngModel]="phase2Drafts()[f.key]"
+              (ngModelChange)="setPhase2Draft(f.key, $event)"
+            />
+            <span class="sub" style="margin: 0">
+              {{ p2[f.key].is_default ? 'Default' : 'Admin override' }}: {{ p2[f.key].value }} · {{ f.help }}
+            </span>
+          </div>
+        </div>
+      }
+      <label class="row" style="gap: var(--space-2); align-items: center; font-size: 14px; margin-top: var(--space-3)">
+        <input type="checkbox" [ngModel]="allowPeopleDraft()" (ngModelChange)="allowPeopleDraft.set($event)" />
+        Allow people in generated images
+        <span class="sub" style="margin: 0">({{ p2.allow_people_in_images.is_default ? 'default' : 'admin override' }}: {{ p2.allow_people_in_images.value ? 'on' : 'off' }})</span>
+      </label>
+      @if (freeCreditsWarning()) {
+        <p style="margin: var(--space-3) 0 0; font-size: 13px; color: var(--color-warning, #b54708)">
+          {{ freeCreditsWarning() }}
+        </p>
+      }
+      <div class="row" style="margin-top: var(--space-3)">
+        <button type="button" appButton variant="primary" [disabled]="savingPhase2()" (click)="savePhase2()">
+          {{ savingPhase2() ? 'Saving…' : 'Save new-site & image settings' }}
+        </button>
+      </div>
+    }
   }
 </div>

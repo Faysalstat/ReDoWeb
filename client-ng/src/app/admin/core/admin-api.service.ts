@@ -17,6 +17,8 @@ import {
   AdminCostByUserResponse,
   AdminCostSettingResponse,
   AdminCostSettingUpdateRequest,
+  AdminPhase2SettingsResponse,
+  AdminPhase2SettingsUpdateRequest,
   AdminCreditPackCreateRequest,
   AdminCreditPackListResponse,
   AdminCreditPackRow,
@@ -213,6 +215,14 @@ export class AdminApiService {
 
   updateUsdPerCredit(body: AdminCostSettingUpdateRequest): Observable<AdminCostSettingResponse> {
     return this.http.put<AdminCostSettingResponse>(`${ADMIN_BASE}/cost-gate/usd-per-credit`, body);
+  }
+
+  getPhase2Settings(): Observable<AdminPhase2SettingsResponse> {
+    return this.http.get<AdminPhase2SettingsResponse>(`${ADMIN_BASE}/cost-gate/phase2-settings`);
+  }
+
+  updatePhase2Settings(body: AdminPhase2SettingsUpdateRequest): Observable<AdminPhase2SettingsResponse> {
+    return this.http.put<AdminPhase2SettingsResponse>(`${ADMIN_BASE}/cost-gate/phase2-settings`, body);
   }
 
   // -- Earnings -------------------------------------------------------------

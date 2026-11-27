@@ -1,11 +1,38 @@
 import { DatePipe } from '@angular/common';
-import { Component, OnInit, signal } from '@angular/core';
+import { Component, OnInit, computed, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 
 import { ButtonComponent } from '../ui/button/button.component';
 import { SpinnerComponent } from '../ui/spinner/spinner.component';
 import { AdminApiService } from '../core/admin-api.service';
-import { AdminCostSettingResponse } from '../core/admin-api.models';
+import {
+  AdminCostSettingResponse,
+  AdminPhase2NumericKey,
+  AdminPhase2SettingsResponse,
+  AdminPhase2SettingsUpdateRequest,
+} from '../core/admin-api.models';
+
+interface Phase2NumericField {
+  key: AdminPhase2NumericKey;
+  label: string;
+  help: string;
+  min: number;
+  max: number;
+  step: number;
+  integer: boolean;
+}
+
+/** Limits match backend/app/schemas/admin/cost_gate_config.py
+ * (PHASE2_INT_LIMITS, IMAGE_COST_ESTIMATE_USD_MAX). */
+const PHASE2_NUMERIC_FIELDS: Phase2NumericField[] = [
+  { key: 'new_site_generation_credits', label: 'New-site generation (credits)', help: 'Charged when a new-site draft is submitted.', min: 0, max: 1000, step: 1, integer: true },
+  { key: 'image_regen_credits', label: 'Image regeneration (credits per batch)', help: 'Charged for each paid image batch.', min: 0, max: 1000, step: 1, integer: true },
+  { key: 'image_free_batches_per_day', label: 'Free image batches per day', help: 'Per user. 0 makes every batch paid.', min: 0, max: 100, step: 1, integer: true },
+  { key: 'image_qc_min_score', label: 'Image QC minimum score (1-5)', help: 'Lowest QC score a candidate image needs to pass.', min: 1, max: 5, step: 1, integer: true },
+  { key: 'section_image_count', label: 'Section images per new site', help: '0 turns section images off.', min: 0, max: 6, step: 1, integer: true },
+  { key: 'draft_expiry_days', label: 'Draft expiry (days)', help: 'Unsubmitted drafts expire after this many days.', min: 1, max: 90, step: 1, integer: true },
+  { key: 'image_cost_estimate_usd', label: 'Image cost estimate (USD per image)', help: 'Used by the cost gate estimate only.', min: 0, max: 5, step: 0.01, integer: false },
+];
 
 /** The two global settings behind the pre-generation cost-estimate gate
  * (see docs/generation-cost-gate-plan.md): the USD threshold above which
@@ -29,6 +56,22 @@ export class AdminCostGateComponent implements OnInit {
   readonly savedMessage = signal('');
   readonly savingThreshold = signal(false);
   readonly savingRate = signal(false);
+
+  readonly phase2Fields = PHASE2_NUMERIC_FIELDS;
+  readonly phase2 = signal<AdminPhase2SettingsResponse | null>(null);
+  readonly phase2Drafts = signal<Partial<Record<AdminPhase2NumericKey, number | null>>>({});
+  readonly allowPeopleDraft = signal(false);
+  readonly savingPhase2 = signal(false);
+  /** Shown while either credit price is 0 in the form. */
+  readonly freeCreditsWarning = computed(() => {
+    const d = this.phase2Drafts();
+    const free: string[] = [];
+    if (d.image_regen_credits === 0) free.push('image regenerations');
+    if (d.new_site_generation_credits === 0) free.push('new-site generation');
+    if (!free.length) return '';
+    const text = free.join(' and ');
+    return `${text[0].toUpperCase()}${text.slice(1)} will be free — real image costs still apply.`;
+  });
 
   constructor(private readonly api: AdminApiService) {}
 
@@ -80,6 +123,54 @@ export class AdminCostGateComponent implements OnInit {
     });
   }
 
+  setPhase2Draft(key: AdminPhase2NumericKey, value: number | null): void {
+    this.phase2Drafts.update((d) => ({ ...d, [key]: value }));
+  }
+
+  savePhase2(): void {
+    const current = this.phase2();
+    if (!current) return;
+    const drafts = this.phase2Drafts();
+    const body: AdminPhase2SettingsUpdateRequest = {};
+    for (const f of this.phase2Fields) {
+      const value = drafts[f.key];
+      if (value === null || value === undefined || !Number.isFinite(value) || value < f.min || value > f.max || (f.integer && !Number.isInteger(value))) {
+        this.errorMessage.set(`${f.label} must be ${f.integer ? 'a whole number' : 'a number'} from ${f.min} to ${f.max}.`);
+        return;
+      }
+      if (value !== current[f.key].value) body[f.key] = value;
+    }
+    if (this.allowPeopleDraft() !== current.allow_people_in_images.value) {
+      body.allow_people_in_images = this.allowPeopleDraft();
+    }
+    this.errorMessage.set('');
+    this.savedMessage.set('');
+    if (Object.keys(body).length === 0) {
+      this.savedMessage.set('No new-site & image settings changed.');
+      return;
+    }
+    this.savingPhase2.set(true);
+    this.api.updatePhase2Settings(body).subscribe({
+      next: (res) => {
+        this.savingPhase2.set(false);
+        this.applyPhase2(res);
+        this.savedMessage.set('Saved new-site & image settings.');
+      },
+      error: () => {
+        this.savingPhase2.set(false);
+        this.errorMessage.set('Failed to save new-site & image settings.');
+      },
+    });
+  }
+
+  private applyPhase2(res: AdminPhase2SettingsResponse): void {
+    this.phase2.set(res);
+    const drafts: Partial<Record<AdminPhase2NumericKey, number>> = {};
+    for (const f of this.phase2Fields) drafts[f.key] = res[f.key].value;
+    this.phase2Drafts.set(drafts);
+    this.allowPeopleDraft.set(res.allow_people_in_images.value);
+  }
+
   private load(): void {
     this.loading.set(true);
     this.errorMessage.set('');
@@ -99,6 +190,10 @@ export class AdminCostGateComponent implements OnInit {
         this.usdPerCredit.set(res);
         this.usdPerCreditDraft.set(res.value);
       },
+    });
+    this.api.getPhase2Settings().subscribe({
+      next: (res) => this.applyPhase2(res),
+      error: () => this.errorMessage.set('Failed to load new-site & image settings.'),
     });
   }
 }

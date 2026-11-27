@@ -157,3 +157,27 @@ def get_allow_people_in_images(db: Session | None = None) -> bool:
 def get_image_cost_estimate_usd(db: Session | None = None) -> float:
     """Estimated USD per generated image, for the cost gate. Never negative."""
     return max(0.0, float(_get_value(IMAGE_COST_ESTIMATE_USD_KEY, get_settings().image_cost_estimate_usd_default, db)))
+
+
+# Admin write path for the Phase 2 settings (T8.2). The admin router
+# validates types and ranges before calling this; this only refuses keys
+# that are not Phase 2 settings and stores bools as 0/1.
+PHASE2_SETTING_KEYS = (
+    IMAGE_REGEN_CREDITS_KEY,
+    IMAGE_FREE_BATCHES_PER_DAY_KEY,
+    IMAGE_QC_MIN_SCORE_KEY,
+    SECTION_IMAGE_COUNT_KEY,
+    NEW_SITE_GENERATION_CREDITS_KEY,
+    DRAFT_EXPIRY_DAYS_KEY,
+    ALLOW_PEOPLE_IN_IMAGES_KEY,
+    IMAGE_COST_ESTIMATE_USD_KEY,
+)
+
+
+def set_phase2_setting(
+    key: str, value: int | float | bool, admin_id: uuid.UUID, db: Session | None = None
+) -> CostSetting:
+    if key not in PHASE2_SETTING_KEYS:
+        raise ValueError(f"unknown Phase 2 setting: {key}")
+    stored = (1.0 if value else 0.0) if isinstance(value, bool) else float(value)
+    return _set_value(key, stored, admin_id, db)

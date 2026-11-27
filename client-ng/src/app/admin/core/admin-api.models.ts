@@ -302,6 +302,33 @@ export interface AdminCostSettingUpdateRequest {
   value: number;
 }
 
+/** Phase 2 new-site & image settings (GET/PUT /cost-gate/phase2-settings).
+ * Each key has the same value/is_default/updated_* shape as above. */
+export interface AdminBoolSettingResponse {
+  value: boolean;
+  is_default: boolean;
+  updated_at: string | null;
+  updated_by_admin_id: string | null;
+}
+
+export interface AdminPhase2SettingsResponse {
+  image_regen_credits: AdminCostSettingResponse;
+  image_free_batches_per_day: AdminCostSettingResponse;
+  image_qc_min_score: AdminCostSettingResponse;
+  section_image_count: AdminCostSettingResponse;
+  new_site_generation_credits: AdminCostSettingResponse;
+  draft_expiry_days: AdminCostSettingResponse;
+  allow_people_in_images: AdminBoolSettingResponse;
+  image_cost_estimate_usd: AdminCostSettingResponse;
+}
+
+export type AdminPhase2NumericKey = Exclude<keyof AdminPhase2SettingsResponse, 'allow_people_in_images'>;
+
+/** Partial update: only the keys sent change. */
+export type AdminPhase2SettingsUpdateRequest = Partial<Record<AdminPhase2NumericKey, number>> & {
+  allow_people_in_images?: boolean;
+};
+
 // -- Earnings ---------------------------------------------------------------
 
 export interface AdminRevenueResponse {
