@@ -87,15 +87,26 @@ def verify_preview_token(token: str, project_id: str) -> None:
         raise InvalidTokenError("Token not valid for this project")
 
 
+# Project folders the preview route never serves (PRD-phase2 FR-P2-55): AI
+# image candidates (served only by the owner-checked brand-images route)
+# and the brand-swap journals/backups. Compared case-insensitively against
+# the first segment of the resolved path, so `..` tricks can't reach them.
+PREVIEW_DENIED_DIRS = frozenset({"brand_candidates", "brand_swap"})
+
+
 def resolve_safe_path(project_id: str, file_path: str) -> Path:
     """Resolves `file_path` against this project's storage directory,
     rejecting any attempt to escape it (path traversal via `..`, absolute
-    paths, symlinks pointing outside)."""
+    paths, symlinks pointing outside) or to reach a PREVIEW_DENIED_DIRS
+    folder."""
     settings = get_settings()
     project_root = (Path(settings.storage_root) / "projects" / project_id).resolve()
     candidate = (project_root / file_path).resolve()
     if not candidate.is_relative_to(project_root):
         raise PreviewPathError("Path escapes project directory")
+    parts = candidate.relative_to(project_root).parts
+    if parts and parts[0].lower() in PREVIEW_DENIED_DIRS:
+        raise PreviewPathError("Path is not served by the preview")
     return candidate
 
 

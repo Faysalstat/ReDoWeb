@@ -13,6 +13,7 @@ from .routers import (
     auth,
     billing,
     blueprint,
+    brand_images,
     crawl,
     credits,
     debug_pipeline,
@@ -58,6 +59,7 @@ app.include_router(generation.router)
 app.include_router(projects.router)
 app.include_router(drafts.router)
 app.include_router(downloads.router)
+app.include_router(brand_images.router)
 app.include_router(preview.router)
 app.include_router(admin.router)
 app.include_router(debug_pipeline.router)

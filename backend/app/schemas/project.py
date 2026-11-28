@@ -98,6 +98,10 @@ class ProjectTierActions(BaseModel):
     # detail, the step checklist and the last few user-facing activity
     # entries. The full log (incl. debug entries) is admin-only.
     seo_progress: dict | None = None
+    # Phase 2 R2 (additive): Generate logo & hero on a purchased tier, and
+    # the newest image run's status (none | running | succeeded | failed).
+    brand_images_available: bool = False
+    brand_images_status: str = "none"
 
 
 class ProjectStatusResponse(BaseModel):

@@ -71,12 +71,15 @@ def write_site_zip(
     return archive_path
 
 
-def build_download_zip(project_id: str, tier_key: str, output_storage_path: str) -> Path:
+def build_download_zip(
+    project_id: str, tier_key: str, output_storage_path: str, *, brand_logo_path: Path | None = None
+) -> Path:
     """Zips the generated output folder for one tier into
     {storage_root}/projects/{project_id}/downloads/{tier_key}.zip, rebuilt on
     every call -- output is overwritten in place on every generate_tier_task
     run (see site_generator.generate_site), so a stale zip would silently
-    serve old content otherwise."""
+    serve old content otherwise. `brand_logo_path` (new sites only): the
+    tier's applied AI logo candidate for the brand/ folder."""
     settings = get_settings()
     project_root = Path(settings.storage_root) / "projects" / project_id
     output_dir = project_root / output_storage_path
@@ -85,7 +88,7 @@ def build_download_zip(project_id: str, tier_key: str, output_storage_path: str)
     # None for a redesign -> the archive is built exactly as before. For a
     # new site the extras are recomputed on every call, like the rest of the
     # ZIP, so a changed blueprint.json or brand logo is never served stale.
-    new_site = prepare_new_site_zip(project_root, output_dir)
+    new_site = prepare_new_site_zip(project_root, output_dir, brand_logo_path)
     return write_site_zip(
         output_dir,
         downloads_dir / f"{tier_key}.zip",

@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from ..ai.seo_agent import SEO_TIER_KEYS
 from ..config import get_settings
-from ..models import CrawlSnapshot, CreditTransaction, GenerationJob, GenerationOutput, Project
+from ..models import CrawlSnapshot, CreditTransaction, GenerationJob, GenerationOutput, ImageBatch, Project
 from . import wallet_service
 from .job_progress import latest_activity
 
@@ -157,6 +157,27 @@ def is_purchased(db: Session, project: Project, tier: str) -> bool:
     return db.query(CreditTransaction.id).filter(CreditTransaction.idempotency_key == key).first() is not None
 
 
+def brand_images_status(rows) -> ActionStatus:
+    """Generate logo & hero (PRD R2 FR-P2-46): the state of the newest run,
+    given that run's image_batches rows. No rows -> none; a queued/running
+    row -> running; a succeeded row (a candidate passed QC) -> succeeded;
+    otherwise (failed / refused / empty) -> failed."""
+    statuses = {row.status for row in rows}
+    if not statuses:
+        return "none"
+    if statuses & {"queued", "running"}:
+        return "running"
+    if "succeeded" in statuses:
+        return "succeeded"
+    return "failed"
+
+
+def latest_image_run_rows(db: Session, project_id: uuid.UUID, tier: str) -> list[ImageBatch]:
+    rows = db.query(ImageBatch).filter(ImageBatch.project_id == project_id, ImageBatch.tier == tier).all()
+    newest = max((row.run_number or 0 for row in rows), default=0)
+    return [row for row in rows if (row.run_number or 0) == newest]
+
+
 @dataclass
 class TierActions:
     full_site_status: ActionStatus
@@ -165,6 +186,10 @@ class TierActions:
     seo_status: ActionStatus
     seo_failure_reason: str | None
     seo_progress: dict | None = None
+    # Phase 2 R2 (additive): Generate logo & hero is offered on every
+    # purchased tier; the status is the newest image run's.
+    brand_images_available: bool = False
+    brand_images_status: ActionStatus = "none"
 
 
 def public_progress(progress: dict | None) -> dict | None:
@@ -193,6 +218,7 @@ def tier_actions(db: Session, project: Project, tier_keys: list[str]) -> dict[st
     for tier in tier_keys:
         full_site_job = latest_job(db, project.id, tier, "full_site")
         seo_job = latest_job(db, project.id, tier, "seo")
+        purchased = is_purchased(db, project, tier)
         result[tier] = TierActions(
             full_site_status=action_status(full_site_job),
             full_site_failure_reason=full_site_job.failure_reason
@@ -204,5 +230,9 @@ def tier_actions(db: Session, project: Project, tier_keys: list[str]) -> dict[st
             if seo_job is not None and seo_job.overall_status == "failed"
             else None,
             seo_progress=public_progress(seo_job.progress) if seo_job is not None else None,
+            brand_images_available=purchased,
+            brand_images_status=brand_images_status(latest_image_run_rows(db, project.id, tier))
+            if purchased
+            else "none",
         )
     return result

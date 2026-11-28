@@ -200,6 +200,35 @@ def test_generated_dark_logo_is_used_when_present(storage):
     assert dark.getpixel((100, 100))[:3] == (10, 200, 10)
 
 
+@pytest.mark.parametrize("uploaded", [True, False])
+def test_brand_folder_follows_the_applied_logo_candidate(storage, uploaded):
+    """T3.11 / FR-P2-49: the ZIP's brand/ follows the applied AI logo, not
+    the upload (and not the upload's dark file); also with no upload."""
+    root, _ = _project(storage, logo=uploaded)
+    if uploaded:
+        (root / "brand_assets" / "brand-logo-dark.png").write_bytes(_logo_png(color=(10, 200, 10, 255)))
+    candidate = root / "brand_candidates" / "pro" / "1" / "logo-a.png"
+    candidate.parent.mkdir(parents=True)
+    candidate.write_bytes(_logo_png(color=(220, 20, 60, 255)))
+
+    archive = zipfile.ZipFile(
+        download_service.build_download_zip("p1", "pro", "generated/pro", brand_logo_path=candidate)
+    )
+    assert _png(archive.read("brand/logo.png")).getpixel((100, 100))[:3] == (220, 20, 60)
+    assert _png(archive.read("brand/logo-dark.png")).getpixel((100, 100))[:3] == (255, 255, 255)
+    assert "favicon.png" in archive.namelist()
+
+
+def test_redesign_zip_ignores_a_brand_logo_path(storage):
+    root, out = _project(storage, kind=None)
+    candidate = root / "logo-a.png"
+    candidate.write_bytes(_logo_png())
+    archive = zipfile.ZipFile(
+        download_service.build_download_zip("p1", "pro", "generated/pro", brand_logo_path=candidate)
+    )
+    assert not any(n.startswith("brand/") for n in archive.namelist())
+
+
 def test_placeholder_links_unlinked_in_zip_but_not_on_disk(storage):
     _, out = _project(storage)
     html = _zip(storage).read("index.html").decode("utf-8")

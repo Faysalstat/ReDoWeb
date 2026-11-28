@@ -1,0 +1,475 @@
+"""Phase 2 T3.11: routers/brand_images.py (list / serve / select), the
+additive tier_actions fields, and the preview route's deny-list for
+brand_candidates/ and brand_swap/ (PRD-phase2 R2 FR-P2-46/49/50/55).
+
+image_batches / brand_image_selections / the ledger are real SQLite tables
+(conftest's JSONB hook). Project is Postgres-only, so the router's
+_fetch_project hook serves a stand-in object and the real ownership /
+deleted_at / purchase checks run on it. Tier lookup and GenerationJob
+queries are faked. No AI or HTTP calls.
+"""
+
+import types
+import uuid
+from datetime import datetime, timedelta, timezone
+from io import BytesIO
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+from sqlalchemy import create_engine, event
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.auth.dependencies import get_current_user
+from app.db.base import Base
+from app.db.session import get_db
+from app.main import app
+from app.models import BrandImageSelection, CostSetting, CreditTransaction, CreditWallet, ImageBatch, User
+from app.rate_limit import limiter
+from app.routers import brand_images as router_mod
+from app.schemas.project import ProjectTierActions
+from app.services import (
+    brand_images_service,
+    brand_swap_service,
+    preview_service,
+    tier_actions_service,
+    tier_service,
+    wallet_service,
+)
+
+# Letters in the hex on purpose: an all-digit UUID becomes a float under
+# SQLite's NUMERIC affinity (see test_brand_swap_hook.py).
+PID = uuid.UUID("abcdef12-3456-4789-8abc-def123456789")
+TIER = "pro"
+ORIGINAL_INDEX = (
+    '<html><head></head><body><img src="images/logo.png" alt="Acme" width="120" height="40">'
+    "<h1>Hi</h1></body></html>"
+)
+BASE = f"/api/v1/projects/{PID}/tiers/{TIER}/brand-images"
+
+
+def _png(size=(80, 40), color=(10, 120, 10)) -> bytes:
+    out = BytesIO()
+    Image.new("RGB", size, color).save(out, "PNG")
+    return out.getvalue()
+
+
+@pytest.fixture
+def storage(tmp_path, monkeypatch):
+    from app.config import get_settings
+
+    monkeypatch.setenv("REDOWEBS_STORAGE_ROOT", str(tmp_path))
+    get_settings.cache_clear()
+    yield tmp_path
+    get_settings.cache_clear()
+
+
+@pytest.fixture
+def env(storage, monkeypatch):
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(
+        engine,
+        tables=[
+            User.__table__,
+            CreditWallet.__table__,
+            CreditTransaction.__table__,
+            CostSetting.__table__,
+            ImageBatch.__table__,
+            BrandImageSelection.__table__,
+        ],
+    )
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    statements: list[str] = []
+    event.listen(engine, "before_cursor_execute", lambda conn, cur, stmt, *a: statements.append(stmt))
+
+    def _get_db():
+        session = factory()
+        try:
+            yield session
+        finally:
+            session.close()
+
+    with factory() as db:
+        me = User(email="me@example.com", is_email_verified=True)
+        other = User(email="other@example.com", is_email_verified=True)
+        db.add_all([me, other])
+        db.commit()
+        me_id, other_id = me.id, other.id
+
+    state = types.SimpleNamespace(
+        factory=factory,
+        statements=statements,
+        me=me_id,
+        other=other_id,
+        jobs={},
+        recent_running=False,
+        project=types.SimpleNamespace(
+            id=PID,
+            user_id=me_id,
+            deleted_at=None,
+            status="ready",
+            updated_at=datetime.now(timezone.utc) - timedelta(days=2),
+            kind="redesign",
+        ),
+        root=storage / "projects" / str(PID),
+    )
+    monkeypatch.setattr(router_mod, "_fetch_project", lambda db, pid: state.project if pid == PID else None)
+    monkeypatch.setattr(
+        tier_service, "get_tier", lambda key, db=None: types.SimpleNamespace(is_active=True) if key == TIER else None
+    )
+    monkeypatch.setattr(tier_actions_service, "latest_job", lambda db, pid, tier, scope: state.jobs.get(scope))
+    monkeypatch.setattr(brand_images_service, "has_recent_running_job", lambda db, pid, now: state.recent_running)
+
+    def tier_lock(db, project_id, tier):
+        statements.append(f"TIER_LOCK {project_id} {tier}")
+
+    monkeypatch.setattr(brand_swap_service, "tier_lock", tier_lock)
+    monkeypatch.setattr(limiter, "enabled", False)
+    app.dependency_overrides[get_db] = _get_db
+    _login(me_id)
+    _site(state.root)
+    yield state
+    app.dependency_overrides.pop(get_db, None)
+    app.dependency_overrides.pop(get_current_user, None)
+
+
+def _login(user_id):
+    app.dependency_overrides[get_current_user] = lambda: types.SimpleNamespace(id=user_id, is_admin=False)
+
+
+def _site(root):
+    (root / "generated" / TIER / "images").mkdir(parents=True)
+    (root / "generated" / TIER / "index.html").write_text(ORIGINAL_INDEX, encoding="utf-8")
+    (root / "generated" / TIER / "images" / "logo.png").write_bytes(_png((120, 40), (200, 0, 0)))
+    (root / "metadata.json").write_text("{}", encoding="utf-8")
+    (root / "blueprint").mkdir()
+    (root / "blueprint" / "blueprint.json").write_text('{"meta": {"logo": "snapshot/assets/logo.png"}}')
+
+
+def _purchase(state, tier=TIER):
+    with state.factory() as db:
+        wallet = wallet_service.get_or_create_wallet(db, state.me)
+        wallet.balance += 60
+        wallet_service.spend(db, state.me, 60, "download_spend", idempotency_key=wallet_service.download_spend_key(PID, tier))
+        db.commit()
+
+
+def _add_run(state, run_number=1, status="succeeded", role="logo", candidates=None, **fields):
+    folder = state.root / "brand_candidates" / TIER / str(run_number)
+    folder.mkdir(parents=True, exist_ok=True)
+    if candidates is None:
+        (folder / f"{role}-a.png").write_bytes(_png())
+        (folder / f"{role}-b.png").write_bytes(_png((40, 40)))
+        candidates = [
+            {"id": f"{role}{run_number}a", "path": f"brand_candidates/{TIER}/{run_number}/{role}-a.png", "passed": True, "qc": {"score": 8}},
+            {"id": f"{role}{run_number}b", "path": f"brand_candidates/{TIER}/{run_number}/{role}-b.png", "passed": False, "qc": {"score": 2}},
+        ]
+    with state.factory() as db:
+        batch = ImageBatch(
+            id=uuid.uuid4(), user_id=state.me, project_id=PID, tier=TIER, run_number=run_number, role=role,
+            status=status, candidates=candidates, quoted_credits=fields.get("quoted_credits", 0),
+            is_free=fields.get("is_free", run_number == 1), charged_credits=fields.get("charged_credits", 0),
+        )
+        db.add(batch)
+        db.commit()
+        return batch.id
+
+
+def _index(state, sub=""):
+    return (state.root / "generated" / TIER / sub / "index.html").read_text(encoding="utf-8")
+
+
+@pytest.fixture
+def client(env):
+    return TestClient(app)
+
+
+# --- owner / deleted_at / purchase gating ---------------------------------------
+
+
+@pytest.mark.parametrize(
+    "method, path, body",
+    [
+        ("get", BASE, None),
+        ("get", f"{BASE}/logo1a", None),
+        ("post", f"{BASE}/select", {"role": "logo", "candidate_id": "logo1a"}),
+    ],
+)
+def test_routes_are_owner_only_and_hide_deleted_and_need_a_purchase(env, client, method, path, body):
+    _add_run(env)
+    call = lambda: getattr(client, method)(path, **({"json": body} if body else {}))  # noqa: E731
+
+    assert call().status_code == 403  # mine, not purchased
+    _purchase(env)
+    _login(env.other)
+    assert call().status_code == 404  # not mine
+    _login(env.me)
+    env.project.deleted_at = datetime.now(timezone.utc)
+    assert call().status_code == 404  # admin-deleted
+    env.project.deleted_at = None
+    assert call().status_code == 200
+    assert client.get(f"/api/v1/projects/not-a-uuid/tiers/{TIER}/brand-images").status_code == 404
+    assert client.get(f"/api/v1/projects/{uuid.uuid4()}/tiers/{TIER}/brand-images").status_code == 404
+    assert client.get(f"/api/v1/projects/{PID}/tiers/basic/brand-images").status_code == 400
+
+
+def test_expired_previews_keep_a_purchased_tier(env, client):
+    _purchase(env)
+    env.project.previews_expired_at = datetime.now(timezone.utc)
+    assert client.get(BASE).status_code == 200
+
+
+# --- GET list ---------------------------------------------------------------------
+
+
+def test_list_shows_runs_candidates_selection_quote_and_v(env, client):
+    _purchase(env)
+    _add_run(env, 1)
+    _add_run(env, 1, role="hero")
+    _add_run(env, 2, status="running", candidates=[], quoted_credits=2, is_free=False)
+
+    body = client.get(BASE).json()
+
+    assert body["status"] == "running" and body["run_active"] is True
+    assert body["next_run_credits"] == 2 and body["next_run_included"] is False
+    assert body["v"] == 0
+    assert body["selections"] == [
+        {"role": "logo", "candidate_id": None, "batch_id": None, "version": 0, "applied_at": None, "dirs": {}},
+        {"role": "hero", "candidate_id": None, "batch_id": None, "version": 0, "applied_at": None, "dirs": {}},
+    ]
+    assert [r["run_number"] for r in body["runs"]] == [2, 1]
+    run1 = body["runs"][1]
+    assert run1["status"] == "succeeded" and run1["included"] is True
+    assert run1["roles"] == {"logo": "succeeded", "hero": "succeeded"}
+    by_id = {c["candidate_id"]: c for c in run1["candidates"]}
+    assert by_id["logo1a"]["image_url"] == f"{BASE}/logo1a" and by_id["logo1a"]["qc"] == {"score": 8}
+    assert by_id["logo1b"]["passed"] is False and by_id["logo1b"]["image_url"] is None
+    assert body["runs"][0]["roles"] == {"logo": "running"} and body["runs"][0]["quoted_credits"] == 2
+
+
+def test_list_with_no_run_quotes_the_included_run(env, client):
+    _purchase(env)
+    body = client.get(BASE).json()
+    assert body["status"] == "none" and body["run_active"] is False
+    assert body["next_run_credits"] == 0 and body["next_run_included"] is True
+    assert body["runs"] == []
+
+
+# --- serve ------------------------------------------------------------------------
+
+
+def test_serve_returns_a_passed_candidate_with_its_content_type(env, client):
+    _purchase(env)
+    _add_run(env)
+    resp = client.get(f"{BASE}/logo1a")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"] == "image/png"
+    assert resp.headers["x-content-type-options"] == "nosniff"
+    assert resp.content == (env.root / "brand_candidates" / TIER / "1" / "logo-a.png").read_bytes()
+
+
+def test_serve_refuses_failed_unknown_unfinished_and_outside_candidates(env, client):
+    _purchase(env)
+    _add_run(env)
+    (env.root / "secret.png").write_bytes(_png())
+    _add_run(env, 2, candidates=[{"id": "escape", "path": "secret.png", "passed": True}])
+    _add_run(env, 3, status="running", role="hero")
+    for cid in ("logo1b", "nope", "bad.id", "escape", "hero3a"):
+        assert client.get(f"{BASE}/{cid}").status_code == 404, cid
+
+
+# --- select -----------------------------------------------------------------------
+
+
+def test_select_applies_switches_and_restores_original(env, client):
+    _purchase(env)
+    _add_run(env)
+    _add_run(env, 2, is_free=False)
+
+    body = client.post(f"{BASE}/select", json={"role": "logo", "candidate_id": "logo1a"}).json()
+    assert 'src="images/brand-logo.png"' in _index(env) and body["v"] == 1
+    assert body["selections"][0]["candidate_id"] == "logo1a" and body["selections"][0]["dirs"] == {"preview": "applied"}
+
+    body = client.post(f"{BASE}/select", json={"role": "logo", "candidate_id": "logo2a"}).json()
+    assert body["selections"][0]["candidate_id"] == "logo2a" and body["v"] == 2
+
+    body = client.post(f"{BASE}/select", json={"role": "logo", "candidate_id": None}).json()
+    assert _index(env) == ORIGINAL_INDEX
+    assert body["selections"][0]["candidate_id"] is None and body["v"] == 3
+
+    # Original again: nothing to undo, nothing written.
+    body = client.post(f"{BASE}/select", json={"role": "logo", "candidate_id": None}).json()
+    assert body["v"] == 3
+
+
+def test_select_original_without_any_switch_writes_nothing(env, client):
+    _purchase(env)
+    resp = client.post(f"{BASE}/select", json={"role": "hero", "candidate_id": None})
+    assert resp.status_code == 200 and resp.json()["v"] == 0
+    with env.factory() as db:
+        assert db.query(BrandImageSelection).count() == 0
+    assert _index(env) == ORIGINAL_INDEX
+
+
+def test_select_refuses_bad_role_failed_or_other_role_candidate(env, client):
+    _purchase(env)
+    _add_run(env)
+    _add_run(env, 1, role="hero")
+    assert client.post(f"{BASE}/select", json={"role": "section", "candidate_id": "logo1a"}).status_code == 422
+    for role, cid in (("logo", "logo1b"), ("hero", "logo1a"), ("logo", "../../x")):
+        assert client.post(f"{BASE}/select", json={"role": role, "candidate_id": cid}).status_code == 404
+    assert _index(env) == ORIGINAL_INDEX
+    with env.factory() as db:
+        assert db.query(BrandImageSelection).count() == 0
+
+
+@pytest.mark.parametrize("cause", ["full_site", "seo", "recent_running_job", "project_busy"])
+def test_select_is_409_while_a_build_may_be_writing(env, client, cause):
+    _purchase(env)
+    _add_run(env)
+    if cause in ("full_site", "seo"):
+        env.jobs[cause] = types.SimpleNamespace(overall_status="running")
+    elif cause == "recent_running_job":
+        env.recent_running = True
+    else:
+        env.project.status, env.project.updated_at = "generating", datetime.now(timezone.utc)
+
+    resp = client.post(f"{BASE}/select", json={"role": "logo", "candidate_id": "logo1a"})
+
+    assert resp.status_code == 409
+    assert _index(env) == ORIGINAL_INDEX
+    with env.factory() as db:
+        assert db.query(BrandImageSelection).count() == 0
+
+
+def test_select_takes_the_tier_lock_before_any_selection_or_batch_query(env, client):
+    _purchase(env)
+    _add_run(env)
+    env.statements.clear()
+    assert client.post(f"{BASE}/select", json={"role": "logo", "candidate_id": "logo1a"}).status_code == 200
+    lock = next(i for i, s in enumerate(env.statements) if s.startswith("TIER_LOCK"))
+    assert env.statements[lock] == f"TIER_LOCK {PID} {TIER}"
+    brand = [i for i, s in enumerate(env.statements) if "brand_image_selections" in s or "image_batches" in s]
+    assert brand and lock < brand[0]
+
+
+def test_failed_apply_rolls_back_the_selection(env, client, monkeypatch):
+    _purchase(env)
+    _add_run(env)
+
+    def boom(*a, **k):
+        raise brand_swap_service.BrandSwapError("Unsupported candidate file.")
+
+    monkeypatch.setattr(brand_swap_service, "apply_selection", boom)
+    assert client.post(f"{BASE}/select", json={"role": "logo", "candidate_id": "logo1a"}).status_code == 404
+    with env.factory() as db:
+        assert db.query(BrandImageSelection).count() == 0
+
+
+# --- applied logo for the ZIP -----------------------------------------------------
+
+
+def test_applied_logo_file_follows_the_selection(env, client):
+    with env.factory() as db:
+        assert brand_images_service.applied_logo_file(db, env.root, PID, TIER) is None  # no candidates dir
+    _purchase(env)
+    _add_run(env)
+    with env.factory() as db:
+        assert brand_images_service.applied_logo_file(db, env.root, PID, TIER) is None  # nothing selected
+    client.post(f"{BASE}/select", json={"role": "logo", "candidate_id": "logo1a"})
+    with env.factory() as db:
+        path = brand_images_service.applied_logo_file(db, env.root, PID, TIER)
+        assert path == (env.root / "brand_candidates" / TIER / "1" / "logo-a.png").resolve()
+    client.post(f"{BASE}/select", json={"role": "logo", "candidate_id": None})
+    with env.factory() as db:
+        assert brand_images_service.applied_logo_file(db, env.root, PID, TIER) is None
+
+
+# --- tier_actions (additive) --------------------------------------------------------
+
+
+def _rows(*statuses):
+    return [types.SimpleNamespace(status=s) for s in statuses]
+
+
+@pytest.mark.parametrize(
+    "statuses, expected",
+    [
+        ((), "none"),
+        (("queued",), "running"),
+        (("succeeded", "running"), "running"),
+        (("succeeded", "failed"), "succeeded"),
+        (("failed", "refused"), "failed"),
+    ],
+)
+def test_brand_images_status(statuses, expected):
+    assert tier_actions_service.brand_images_status(_rows(*statuses)) == expected
+
+
+def test_tier_actions_adds_brand_images_fields_and_keeps_the_rest(env):
+    _add_run(env, 1, status="failed", candidates=[])
+    _add_run(env, 2, status="succeeded")
+    with env.factory() as db:
+        before = tier_actions_service.tier_actions(db, env.project, [TIER, "premium"])
+        _purchase(env)
+        after = tier_actions_service.tier_actions(db, env.project, [TIER, "premium"])
+
+    legacy = {
+        "full_site_status": "none",
+        "full_site_failure_reason": None,
+        "seo_available": True,
+        "seo_status": "none",
+        "seo_failure_reason": None,
+        "seo_progress": None,
+    }
+    for actions in (before, after):
+        for tier in (TIER, "premium"):
+            assert {k: v for k, v in actions[tier].__dict__.items() if k in legacy} == legacy
+    assert (before[TIER].brand_images_available, before[TIER].brand_images_status) == (False, "none")
+    assert (after[TIER].brand_images_available, after[TIER].brand_images_status) == (True, "succeeded")
+    assert (after["premium"].brand_images_available, after["premium"].brand_images_status) == (False, "none")
+
+
+def test_project_tier_actions_schema_keeps_old_fields_and_defaults():
+    dumped = ProjectTierActions().model_dump()
+    assert dumped == {
+        "full_site_status": "none",
+        "full_site_failure_reason": None,
+        "seo_available": False,
+        "seo_status": "none",
+        "seo_failure_reason": None,
+        "seo_progress": None,
+        "brand_images_available": False,
+        "brand_images_status": "none",
+    }
+
+
+# --- preview route deny-list (FR-P2-55) ----------------------------------------------
+
+
+@pytest.mark.parametrize("folder", ["brand_candidates", "brand_swap"])
+def test_preview_token_route_refuses_brand_folders(env, client, folder):
+    target = env.root / folder / TIER / "1" / "file.png"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(_png())
+    token = preview_service.mint_preview_token(str(PID))
+
+    resp = client.get(f"/api/v1/preview/{PID}/{folder}/{TIER}/1/file.png", params={"preview_token": token})
+    assert resp.status_code == 403
+    ok = client.get(f"/api/v1/preview/{PID}/generated/{TIER}/images/logo.png", params={"preview_token": token})
+    assert ok.status_code == 200
+
+
+@pytest.mark.parametrize(
+    "rel",
+    ["brand_candidates/pro/1/a.png", "brand_swap/pro/logo.json", "generated/../brand_swap/pro/logo.json", "Brand_Candidates/x.png"],
+)
+def test_resolve_safe_path_refuses_brand_folders(env, rel):
+    with pytest.raises(preview_service.PreviewPathError):
+        preview_service.resolve_safe_path(str(PID), rel)
+
+
+def test_resolve_safe_path_still_serves_output_files(env):
+    path = preview_service.resolve_safe_path(str(PID), "generated/pro/index.html")
+    assert path == (env.root / "generated" / "pro" / "index.html").resolve()

@@ -20,9 +20,10 @@ brand_swap/{tier}/{role}.json. Original replays the journal backwards, so it
 restores HTML/CSS byte-identically, and logo and hero undo independently.
 An image file overwritten at the stable name (e.g. an uploaded
 brand-logo.png) is copied first to brand_swap/{tier}/backup/{dir}/.
-brand_swap/ is outside every output dir, so it is never zipped; like
-brand_assets/ it sits under the /preview mount, but it only holds copies
-of markup and images that output dirs already serve.
+brand_swap/ is outside every output dir, so it is never zipped, and the
+token-checked preview route refuses it and brand_candidates/
+(preview_service.PREVIEW_DENIED_DIRS); candidates are served only by the
+owner-checked brand-images route.
 
 A copy made after an apply (full/ or seo/ built from a swapped preview) is
 "seeded": any recorded `new` string found in it is journaled for it too.
@@ -42,9 +43,11 @@ Postgres transaction-level advisory lock, so it serialises the API (T3.11
 swap route) and the queue worker (full-site / SEO re-apply hook) on the same
 (project, tier) without touching the Project row lock that purchase,
 full-site/SEO start and image_credit_service.start_run/settle_run take
-(project row, then wallet). Take tier_lock first and take no row lock after
-it in the same transaction; then no lock-order cycle with those paths exists.
-Don't hold it across an AI call.
+(project row, then wallet). Take tier_lock before any brand_image_selections
+or image_batches row lock in the same transaction (no selection/batch row
+lock taken before it), and never wait for it while holding the project or
+wallet row lock; then no lock-order cycle with those paths exists. Don't
+hold it across an AI call.
 """
 
 import hashlib

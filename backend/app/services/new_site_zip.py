@@ -8,7 +8,8 @@ For a new site the ZIP gets:
   new-site ZIP has it); with nothing to replace it says so.
 - brand/logo.png, brand/logo-light.png, brand/logo-dark.png,
   brand/logo-full.png and favicon.png / favicon-32.png / favicon-48.png /
-  apple-touch-icon.png at the root -- only when a brand logo file exists.
+  apple-touch-icon.png at the root -- only when a brand logo file exists
+  (the tier's applied AI logo candidate when there is one, else the upload).
   Any image failure is logged and the brand files are left out; the
   download itself never fails because of them.
 - In every .html copy: tel:/mailto: links to a placeholder value are
@@ -141,16 +142,22 @@ def _mark(img):
     return img
 
 
-def build_brand_files(project_root: Path, blueprint: BlueprintDocument | None) -> dict[str, bytes]:
+def build_brand_files(
+    project_root: Path, blueprint: BlueprintDocument | None, logo_path: Path | None = None
+) -> dict[str, bytes]:
     """brand/ logo files and root favicons; {} when there is no brand logo
-    or any image step fails (logged, never raised)."""
+    or any image step fails (logged, never raised). `logo_path` is the
+    tier's applied AI logo candidate (FR-P2-49: the ZIP follows the
+    choice); it replaces the uploaded logo, and its dark variant is derived
+    rather than taken from the upload's dark file."""
     from ..ai.site_generator import DARK_LOGO_ROLE
 
     logo_rel = brand_assets_service.find(project_root, "logo")
-    if logo_rel is None:
+    if logo_rel is None and logo_path is None:
         return {}
     try:
-        logo = image_postprocess.load_image((project_root / logo_rel).read_bytes())
+        source = logo_path if logo_path is not None else project_root / logo_rel
+        logo = image_postprocess.load_image(source.read_bytes())
         mark = _mark(logo)
         palette = []
         site_name = ""
@@ -159,7 +166,7 @@ def build_brand_files(project_root: Path, blueprint: BlueprintDocument | None) -
             palette = [colors.primary, colors.secondary, colors.accent]
             site_name = blueprint.meta.site_name
         light, dark = image_postprocess.logo_variants(mark, palette)
-        dark_rel = brand_assets_service.find(project_root, DARK_LOGO_ROLE)
+        dark_rel = brand_assets_service.find(project_root, DARK_LOGO_ROLE) if logo_path is None else None
         if dark_rel is not None:
             dark = image_postprocess.load_image((project_root / dark_rel).read_bytes())
         files = {
@@ -197,9 +204,9 @@ def _transform_html(text: str, placeholders: dict, facts: dict, add_icon_links: 
     return text
 
 
-def prepare_new_site_zip(project_root: Path, output_dir: Path) -> NewSiteZip | None:
+def prepare_new_site_zip(project_root: Path, output_dir: Path, logo_path: Path | None = None) -> NewSiteZip | None:
     """None for a redesign (or unreadable metadata.json): build the ZIP
-    exactly as before."""
+    exactly as before. `logo_path`: see build_brand_files."""
     if not is_new_site(project_root):
         return None
     blueprint = _load_blueprint(project_root)
@@ -209,7 +216,7 @@ def prepare_new_site_zip(project_root: Path, output_dir: Path) -> NewSiteZip | N
     else:
         placeholders, facts = {"phones": set(), "emails": set()}, {"phones": set(), "emails": set()}
     extra_files = {CHECKLIST_NAME: render_checklist(blueprint).encode("utf-8")}
-    brand_files = build_brand_files(project_root, blueprint)
+    brand_files = build_brand_files(project_root, blueprint, logo_path)
     extra_files.update(brand_files)
     # Icon links only point at files that will really be in the ZIP root.
     add_icon_links = "favicon.png" in brand_files and not (output_dir / "favicon.png").exists()
