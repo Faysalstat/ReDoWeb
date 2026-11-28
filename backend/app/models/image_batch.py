@@ -13,13 +13,22 @@ class ImageBatch(Base):
     """One run of the Phase 2 image agent (one role, n candidates). Gives the
     frontend a row to poll and the admin view its history.
 
-    Belongs to a draft (wizard) or a project (section images), so both FKs
-    are nullable. `user_id` is always set so the daily free-batch allowance
-    can be counted per user across drafts (index on user_id, created_at).
+    Since the R2 re-plan (docs/phase2-implementation-plan.md, "M3 (R2)")
+    image runs are a post-purchase action: a row belongs to a project and a
+    purchased `tier`. One run is the set of rows (logo, hero, + section for
+    new sites) sharing `project_id`, `tier` and `run_number`; the index on
+    those three columns serves "runs for (project, tier)" lookups and the
+    succeeded-run count. `quoted_credits` is the price quoted when the run
+    started (settlement never charges more). Drafts are no longer used for
+    batches: `draft_id` stays nullable and unused (kept for older rows).
+    `user_id` is always set (index on user_id, created_at).
     """
 
     __tablename__ = "image_batches"
-    __table_args__ = (Index("ix_image_batches_user_id_created_at", "user_id", "created_at"),)
+    __table_args__ = (
+        Index("ix_image_batches_user_id_created_at", "user_id", "created_at"),
+        Index("ix_image_batches_project_tier_run", "project_id", "tier", "run_number"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
@@ -29,6 +38,11 @@ class ImageBatch(Base):
     project_id: Mapped[uuid.UUID | None] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("projects.id"), nullable=True
     )
+    # R2: the purchased tier key and the run number within (project, tier).
+    # Nullable because pre-R2 rows have neither.
+    tier: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    run_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    quoted_credits: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # "logo" | "hero" | "section"
     role: Mapped[str] = mapped_column(String(16), nullable=False)
     # "queued" | "running" | "succeeded" | "failed" | "refused"

@@ -1,5 +1,6 @@
 from .ai_model_setting import AIModelSetting
 from .blueprint import Blueprint
+from .brand_image_selection import BrandImageSelection
 from .cost_setting import CostSetting
 from .credit_pack import CreditPack
 from .image_batch import ImageBatch
@@ -39,4 +40,5 @@ __all__ = [
     "CreditPack",
     "ProjectDraft",
     "ImageBatch",
+    "BrandImageSelection",
 ]
