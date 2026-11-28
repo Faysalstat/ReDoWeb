@@ -1,0 +1,522 @@
+"""Switch a purchased tier's logo / hero image (Phase 2 R2, FR-P2-49/50;
+docs/phase2-implementation-plan.md "M3 (R2)" -> "Swap"). No AI calls.
+
+Output dirs of a tier: generated/{tier}/ ("preview") plus its full/ and seo/
+copies when they exist. The applied image always lives at
+images/brand-{role}.{ext} (the dark logo variant at images/brand-logo-dark.png).
+
+Finding the references:
+- redesign: the filename `_copy_images` gave the original image, i.e. the
+  basename of blueprint.json `meta.logo` / the home hero's `background_image`;
+- new site (metadata kind == "new"): the uploaded brand_assets/ files, plus
+  the data-rdw anchors (site_generator's contract): a logo wordmark gets an
+  <img> inserted (the name text stays next to it), a logo <img> whose src
+  holds "brand-logo-dark." gets the dark variant, a gradient hero <section>
+  gets a background via an injected <style>.
+
+Every change is an exact string replacement (a whole start tag, a CSS url()
+token, or "</head>") recorded as [old, new] in a journal at
+brand_swap/{tier}/{role}.json. Original replays the journal backwards, so it
+restores HTML/CSS byte-identically, and logo and hero undo independently.
+An image file overwritten at the stable name (e.g. an uploaded
+brand-logo.png) is copied first to brand_swap/{tier}/backup/{dir}/.
+brand_swap/ is outside every output dir, so it is never zipped; like
+brand_assets/ it sits under the /preview mount, but it only holds copies
+of markup and images that output dirs already serve.
+
+A copy made after an apply (full/ or seo/ built from a swapped preview) is
+"seeded": any recorded `new` string found in it is journaled for it too.
+Strings an SEO pass re-serialised fall back to a reference rewrite back to
+original_ref and removal of the data-rdw-swap marked insertions.
+
+width/height of a swapped <img>: when both are set, the height (the
+rendered size the design chose) is kept and the width follows the new
+image's real aspect ratio (Pillow); with one or neither nothing changes,
+because the browser then keeps the aspect ratio itself.
+"""
+
+import json
+import logging
+import re
+import shutil
+from datetime import datetime, timezone
+from io import BytesIO
+from pathlib import Path
+
+from PIL import Image
+
+from ..ai import image_postprocess
+from ..ai.site_generator import DARK_LOGO_ROLE, RDW_ATTR, RDW_HERO, RDW_LOGO
+from . import brand_assets_service
+from .download_service import NESTED_OUTPUT_DIRS
+from .new_site_zip import is_new_site
+
+logger = logging.getLogger(__name__)
+
+SWAP_ROLES = ("logo", "hero")
+SWAP_DIR = "brand_swap"
+CANDIDATES_DIR = "brand_candidates"
+DARK_STABLE = "brand-logo-dark.png"
+_IMAGE_EXTS = {".png": "png", ".jpg": "jpg", ".jpeg": "jpg", ".webp": "webp"}
+_TIER_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+_START_TAG_RE = re.compile(
+    r"<[A-Za-z][A-Za-z0-9-]*(?:\s+[^\s\"'>/=]+(?:\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s\"'>]+))?)*\s*/?>"
+)
+_STYLE_BLOCK_RE = re.compile(r"(<style\b[^>]*>)(.*?)(</style\s*>)", re.I | re.S)
+_URL_RE = re.compile(r"url\(\s*(['\"]?)([^'\")]+)\1\s*\)", re.I)
+_DIM_RE = re.compile(r"(?<=\s)(width|height)\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", re.I)
+_SWAP_MARK = "data-rdw-swap"
+_STABLE_NAME_RE = re.compile(r"^brand-(logo|logo-dark|hero)\.(png|jpg|webp)$")
+
+
+class BrandSwapError(ValueError):
+    """The swap can't run (bad tier/role/candidate or a path outside the project)."""
+
+
+def _inside(base: Path, path: Path) -> Path:
+    resolved = path.resolve()
+    if not resolved.is_relative_to(base.resolve()):
+        raise BrandSwapError("Path is outside the project folder.")
+    return resolved
+
+
+def output_dirs(project_root: Path, tier: str) -> list[tuple[str, Path]]:
+    if not _TIER_RE.match(tier or ""):
+        raise BrandSwapError("Invalid tier.")
+    base = _inside(project_root, project_root / "generated" / tier)
+    dirs = [("preview", base)] if base.is_dir() else []
+    return dirs + [(n, _inside(project_root, base / n)) for n in NESTED_OUTPUT_DIRS if (base / n).is_dir()]
+
+
+def resolve_candidate_path(project_root: Path, batch, candidate_id: str, *, tier: str, role: str) -> Path:
+    """The file of one candidate of an image_batches row. The path comes from
+    the row (relative to the project root), never from the client, and must
+    stay inside brand_candidates/{tier}/."""
+    if not _TIER_RE.match(tier or "") or batch is None or batch.tier != tier or batch.role != role:
+        raise BrandSwapError("Candidate not found.")
+    candidate = next((c for c in batch.candidates or [] if c.get("id") == candidate_id), None)
+    if candidate is None or candidate.get("passed") is False or not candidate.get("path"):
+        raise BrandSwapError("Candidate not found.")
+    path = _inside(project_root / CANDIDATES_DIR / tier, project_root / candidate["path"])
+    if path.suffix.lower() not in _IMAGE_EXTS or not path.is_file():
+        raise BrandSwapError("Candidate not found.")
+    return path
+
+
+# --- text edits -----------------------------------------------------------
+
+
+def _ref_re(name: str) -> re.Pattern:
+    return re.compile(r"(?<![\w.-])images/" + re.escape(name) + r"(?![\w.-])")
+
+
+def _sub_refs(text: str, mapping: dict[str, str]) -> tuple[str, set[str]]:
+    """Rewrites images/{old} references; returns the target names hit."""
+    hits = set()
+    for old, new in mapping.items():
+        text, n = _ref_re(old).subn(f"images/{new}", text)
+        if n:
+            hits.add(new)
+    return text, hits
+
+
+def _src_name(tag: str) -> str | None:
+    m = re.search(r"\ssrc\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", tag, re.I)
+    return Path(m.group(1).strip("\"'").split("?")[0]).name if m else None
+
+
+def _set_dims(tag: str, size: tuple[int, int]) -> str:
+    dims = {m.group(1).lower(): m.group(2).strip("\"'") for m in _DIM_RE.finditer(tag)}
+    if not (dims.get("width", "").isdigit() and dims.get("height", "").isdigit()):
+        return tag
+    w, h = size
+    new = {"width": str(max(1, round(int(dims["height"]) * w / h))), "height": dims["height"]}
+    return _DIM_RE.sub(lambda m: f'{m.group(1)}="{new[m.group(1).lower()]}"', tag)
+
+
+def _has_rdw(tag: str, value: str) -> bool:
+    return re.search(rf"\s{RDW_ATTR}\s*=\s*([\"']?){re.escape(value)}\1(?=[\s/>])", tag) is not None
+
+
+def _tag_name(tag: str) -> str:
+    return re.match(r"<([A-Za-z0-9-]+)", tag).group(1).lower()
+
+
+def _plan_text(
+    text: str, is_css: bool, mapping: dict[str, str], sizes: dict[str, tuple[int, int]]
+) -> tuple[list[list[str]], set[str]]:
+    """([old, new] replacements, names referenced) for `mapping`. An identity
+    entry (same-name overwrite) is still a reference, and its <img>
+    width/height still follow the new file. Units never overlap: whole start
+    tags, CSS url() tokens in .css files, whole <style> blocks in HTML."""
+    edits: dict[str, str] = {}
+    hits: set[str] = set()
+
+    def css_refs(css: str) -> str:
+        def one(m: re.Match) -> str:
+            new, found = _sub_refs(m.group(0), mapping)
+            hits.update(found)
+            return new
+
+        return _URL_RE.sub(one, css)
+
+    if is_css:
+        for m in _URL_RE.finditer(text):
+            new = css_refs(m.group(0))
+            if new != m.group(0):
+                edits[m.group(0)] = new
+        return [[o, n] for o, n in edits.items()], hits
+    for m in _START_TAG_RE.finditer(text):
+        tag = m.group(0)
+        new, found = _sub_refs(tag, mapping)
+        hits.update(found)
+        name = _src_name(new)
+        if found and _tag_name(tag) == "img" and name in found and name in sizes:
+            new = _set_dims(new, sizes[name])
+        if new != tag:
+            edits[tag] = new
+    for block in _STYLE_BLOCK_RE.finditer(text):
+        new = block.group(1) + css_refs(block.group(2)) + block.group(3)
+        if new != block.group(0):
+            edits[block.group(0)] = new
+    return [[o, n] for o, n in edits.items()], hits
+
+
+def _wordmark_edits(text: str, stable: str, size: tuple[int, int]) -> list[list[str]]:
+    w, h = size
+    img = (
+        f'<img src="images/{stable}" alt="" width="{max(1, round(40 * w / h))}" height="40" '
+        f'style="height:1.5em;width:auto;vertical-align:middle;margin-right:.5em" {_SWAP_MARK}="logo">'
+    )
+    tags = {m.group(0) for m in _START_TAG_RE.finditer(text)}
+    return [[t, t + img] for t in sorted(tags) if _has_rdw(t, RDW_LOGO) and _tag_name(t) != "img"]
+
+
+def _hero_style_edit(stable: str) -> str:
+    return (
+        f'<style {_SWAP_MARK}="hero">[{RDW_ATTR}="{RDW_HERO}"]{{background-image:linear-gradient('
+        f'rgba(0,0,0,.45),rgba(0,0,0,.45)),url("images/{stable}")!important;'
+        "background-size:cover!important;background-position:center!important}</style></head>"
+    )
+
+
+def _site_files(d: Path) -> list[Path]:
+    return sorted(
+        p for p in d.rglob("*")
+        if p.is_file() and p.suffix.lower() in (".html", ".css")
+        and not (len(p.relative_to(d).parts) > 1 and p.relative_to(d).parts[0] in NESTED_OUTPUT_DIRS)
+    )
+
+
+def _read(p: Path) -> str:
+    return p.read_bytes().decode("utf-8", errors="surrogateescape")
+
+
+def _write(p: Path, text: str) -> None:
+    p.write_bytes(text.encode("utf-8", errors="surrogateescape"))
+
+
+# --- journal --------------------------------------------------------------
+
+
+def _swap_root(project_root: Path, tier: str) -> Path:
+    return _inside(project_root, project_root / SWAP_DIR / tier)
+
+
+def _journal_path(project_root: Path, tier: str, role: str) -> Path:
+    return _swap_root(project_root, tier) / f"{role}.json"
+
+
+def _load_journal(project_root: Path, tier: str, role: str) -> dict:
+    path = _journal_path(project_root, tier, role)
+    if not path.is_file():
+        return {"dirs": {}}
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _save_journal(project_root: Path, tier: str, role: str, journal: dict) -> None:
+    path = _journal_path(project_root, tier, role)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(journal, indent=1), encoding="utf-8")
+
+
+def _seed(dirs: list[tuple[str, Path]], journal: dict) -> None:
+    """Journals recorded `new` strings found in any dir's files (a copy built
+    from an already-swapped dir), and the stable images such copies carry."""
+    known = {tuple(e) for entry in journal["dirs"].values() for edits in entry["edits"].values() for e in edits}
+    names = {n for entry in journal["dirs"].values() for n in entry["images"]}
+    for key, d in dirs:
+        entry = journal["dirs"].setdefault(key, {"edits": {}, "images": []})
+        for p in _site_files(d):
+            rel = p.relative_to(d).as_posix()
+            text = _read(p)
+            have = {tuple(e) for e in entry["edits"].get(rel, [])}
+            found = [list(e) for e in known if e not in have and e[1] in text]
+            if found:
+                entry["edits"].setdefault(rel, []).extend(found)
+        entry["images"] = sorted(set(entry["images"]) | {n for n in names if (d / "images" / n).is_file()})
+
+
+_MARKED = {
+    "logo": re.compile(rf"<img\b[^>]*\s{_SWAP_MARK}=[\"']?logo\b[^>]*>"),
+    "hero": re.compile(rf"<style\s{_SWAP_MARK}=[\"']?hero\b.*?</style>", re.S),
+}
+
+
+def _undo(
+    project_root: Path, tier: str, role: str, dirs: list[tuple[str, Path]], journal: dict, reverse: dict[str, str]
+) -> None:
+    """Replays the journal backwards. Whatever is left (an SEO pass
+    re-serialised a seeded copy) gets the `reverse` reference rewrite and
+    loses this role's data-rdw-swap insertions; a clean undo leaves neither."""
+    backup_root = _swap_root(project_root, tier) / "backup"
+    for key, d in dirs:
+        entry = journal["dirs"].get(key)
+        if entry is None:
+            continue
+        for p in _site_files(d):
+            rel = p.relative_to(d).as_posix()
+            text = original = _read(p)
+            for old, new in reversed(entry["edits"].get(rel, [])):
+                text = text.replace(new, old)
+            for old, new in _plan_text(text, p.suffix.lower() == ".css", reverse, {})[0]:
+                text = text.replace(old, new)
+            text = _MARKED[role].sub("", text)
+            if text != original:
+                _write(p, text)
+        site_text = "".join(_read(p) for p in _site_files(d))
+        for name in entry["images"]:
+            if not _STABLE_NAME_RE.match(name):
+                continue
+            target = d / "images" / name
+            source = next((b for b in (backup_root / key / name, backup_root / "preview" / name) if b.is_file()), None)
+            if source is not None:
+                shutil.copyfile(source, target)
+            elif target.is_file() and not _ref_re(name).search(site_text):
+                target.unlink()
+        journal["dirs"][key] = {"edits": {}, "images": []}
+
+
+# --- originals and images ---------------------------------------------------
+
+
+def _blueprint(project_root: Path) -> dict:
+    try:
+        return json.loads((project_root / "blueprint" / "blueprint.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _anchor_srcs(dirs: list[tuple[str, Path]], value: str) -> list[str]:
+    """src filenames of the <img data-rdw=value> anchors in the first dir."""
+    names: list[str] = []
+    for p in _site_files(dirs[0][1]) if dirs else []:
+        if p.suffix.lower() != ".html":
+            continue
+        for m in _START_TAG_RE.finditer(_read(p)):
+            tag = m.group(0)
+            name = _src_name(tag) if _tag_name(tag) == "img" and _has_rdw(tag, value) else None
+            if name and name not in names:
+                names.append(name)
+    return names
+
+
+def _originals(project_root: Path, role: str, new_site: bool, selection, dirs) -> tuple[str | None, str | None]:
+    """(original_ref, original dark logo ref): stored at the first apply,
+    computed from disk before that. New sites: the brand_assets/ file, else
+    (cleaned up) the anchor <img> src; a dark logo never needs a light one."""
+    details = selection.details or {}
+    if "original_dark_ref" in details or selection.original_ref:
+        return selection.original_ref, details.get("original_dark_ref")
+    if new_site:
+        anchors = _anchor_srcs(dirs, RDW_LOGO if role == "logo" else RDW_HERO)
+        dark_anchors = [n for n in anchors if "brand-logo-dark." in n]
+        light_anchors = [n for n in anchors if n not in dark_anchors]
+        rel = brand_assets_service.find(project_root, role)
+        light = Path(rel).name if rel else (light_anchors[0] if light_anchors else None)
+        if role != "logo":
+            return light, None
+        dark_rel = brand_assets_service.find(project_root, DARK_LOGO_ROLE)
+        return light, Path(dark_rel).name if dark_rel else (dark_anchors[0] if dark_anchors else None)
+    bp = _blueprint(project_root)
+    if role == "logo":
+        value = (bp.get("meta") or {}).get("logo")
+    else:
+        pages = bp.get("pages") or [{}]
+        value = (((pages[0] or {}).get("sections") or {}).get("hero") or {}).get("background_image")
+    return (Path(value).name if value else None), None
+
+
+def _dark_variant(data: bytes) -> bytes:
+    img = image_postprocess.load_image(data)
+    if image_postprocess.transparency_coverage(img) == 0:
+        img = image_postprocess.remove_flat_background(img)
+    return image_postprocess.to_png_bytes(image_postprocess.logo_variants(img)[1])
+
+
+def _size(data: bytes) -> tuple[int, int]:
+    with Image.open(BytesIO(data)) as img:
+        return img.size
+
+
+def _delete_cached_zip(project_root: Path, tier: str) -> None:
+    _inside(project_root, project_root / "downloads" / f"{tier}.zip").unlink(missing_ok=True)
+
+
+# --- public API -----------------------------------------------------------
+
+
+def _prepare(project_root: Path, selection) -> tuple[Path, list[tuple[str, Path]], dict, bool, str | None, str | None]:
+    if selection.role not in SWAP_ROLES:
+        raise BrandSwapError("Invalid role.")
+    project_root = project_root.resolve()
+    dirs = output_dirs(project_root, selection.tier)
+    journal = _load_journal(project_root, selection.tier, selection.role)
+    new_site = is_new_site(project_root)
+    orig, orig_dark = _originals(project_root, selection.role, new_site, selection, dirs)
+    _seed(dirs, journal)
+    _undo(project_root, selection.tier, selection.role, dirs, journal, _reverse_map(selection.role, orig, orig_dark))
+    return project_root, dirs, journal, new_site, orig, orig_dark
+
+
+def _reverse_map(role: str, orig: str | None, orig_dark: str | None) -> dict[str, str]:
+    """Stable name -> original, for the leftovers of a re-serialised copy."""
+    mapping = {f"brand-{role}.{e}": orig for e in set(_IMAGE_EXTS.values()) if orig and f"brand-{role}.{e}" != orig}
+    if role == "logo" and orig_dark and orig_dark != DARK_STABLE:
+        mapping[DARK_STABLE] = orig_dark
+    return mapping
+
+
+def _finish(project_root: Path, selection, journal: dict, status: dict, orig, orig_dark, event: str) -> int:
+    _save_journal(project_root, selection.tier, selection.role, journal)
+    _delete_cached_zip(project_root, selection.tier)
+    selection.original_ref = orig
+    selection.details = {"dirs": status, "original_dark_ref": orig_dark}
+    selection.version = (selection.version or 0) + 1
+    selection.applied_at = datetime.now(timezone.utc)
+    logger.info(
+        "Brand image switched",
+        extra={
+            "event": event,
+            "project_id": str(selection.project_id),
+            "tier": selection.tier,
+            "role": selection.role,
+            "version": selection.version,
+            "dirs": status,
+        },
+    )
+    return selection.version
+
+
+def apply_selection(project_root: Path, selection, candidate_path: Path) -> int:
+    """Applies the candidate file to every output dir of selection.tier and
+    returns the new version. The caller resolves `candidate_path` with
+    resolve_candidate_path and sets batch_id/candidate_id. Each apply first
+    undoes the previous one, so switching candidates never stacks edits."""
+    tier = selection.tier
+    root = project_root.resolve()
+    candidate_path = _inside(root / CANDIDATES_DIR / (tier if _TIER_RE.match(tier or "") else "_"), candidate_path)
+    ext = _IMAGE_EXTS.get(candidate_path.suffix.lower())
+    if ext is None or not candidate_path.is_file():
+        raise BrandSwapError("Unsupported candidate file.")
+    data = candidate_path.read_bytes()
+    project_root, dirs, journal, new_site, orig, orig_dark = _prepare(root, selection)
+    role = selection.role
+    stable = f"brand-{role}.{ext}"
+
+    files = {stable: data}
+    mapping = {n: stable for n in (orig, stable) if n}
+    if role == "logo" and orig_dark:
+        mapping.update({orig_dark: DARK_STABLE, DARK_STABLE: DARK_STABLE})
+    elif role == "logo" and new_site:
+        mapping[DARK_STABLE] = DARK_STABLE
+    if DARK_STABLE in mapping:
+        files[DARK_STABLE] = _dark_variant(data)
+    sizes = {name: _size(blob) for name, blob in files.items()}
+
+    backup_root = _swap_root(project_root, tier) / "backup"
+    status = {}
+    for key, d in dirs:
+        planned: dict[Path, list[list[str]]] = {}
+        used: set[str] = set()
+        for p in _site_files(d):
+            text = _read(p)
+            edits, hits = _plan_text(text, p.suffix.lower() == ".css", mapping, sizes)
+            if new_site and role == "logo" and p.suffix.lower() == ".html":
+                wordmarks = _wordmark_edits(text, stable, sizes[stable])
+                edits += wordmarks
+                hits |= {stable} if wordmarks else set()
+            used |= hits
+            if edits:
+                planned[p] = edits
+        if new_site and role == "hero" and not used:
+            for p in _site_files(d):
+                text = _read(p)
+                if p.suffix.lower() == ".html" and text.count("</head>") == 1 and any(
+                    _has_rdw(m.group(0), RDW_HERO) for m in _START_TAG_RE.finditer(text)
+                ):
+                    planned[p], used = [["</head>", _hero_style_edit(stable)]], {stable}
+                    break
+        if not used:
+            status[key] = "not_used"
+            continue
+        entry = journal["dirs"][key]
+        for name in used:
+            target = d / "images" / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            backup = backup_root / key / name
+            if target.is_file() and not backup.is_file():
+                backup.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(target, backup)
+            target.write_bytes(files[name])
+            entry["images"] = sorted(set(entry["images"]) | {name})
+        for p, edits in planned.items():
+            text = _read(p)
+            done = []
+            for old, new in edits:
+                if new in text:  # can't be undone exactly; leave it alone
+                    continue
+                text = text.replace(old, new)
+                done.append([old, new])
+            _write(p, text)
+            entry["edits"][p.relative_to(d).as_posix()] = done
+        status[key] = "applied"
+    return _finish(project_root, selection, journal, status, orig, orig_dark, "brand_swap.applied")
+
+
+def restore_original(project_root: Path, selection) -> int:
+    """Reverses every swap of selection.role in every output dir of the tier
+    and returns the new version. Clears batch_id/candidate_id."""
+    project_root, dirs, journal, _, orig, orig_dark = _prepare(project_root, selection)
+    selection.batch_id = None
+    selection.candidate_id = None
+    return _finish(project_root, selection, journal, {k: "original" for k, _ in dirs}, orig, orig_dark, "brand_swap.restored")
+
+
+def reapply_if_selected(db, project_root: Path, project_id, tier: str) -> list[str]:
+    """Re-applies the tier's chosen candidates after a full-site / SEO build.
+    No selection row with a candidate -> returns [] without touching
+    anything. Failures are logged per role, never raised."""
+    from ..models import BrandImageSelection, ImageBatch
+
+    rows = (
+        db.query(BrandImageSelection)
+        .filter(BrandImageSelection.project_id == project_id, BrandImageSelection.tier == tier)
+        .all()
+    )
+    applied = []
+    for row in rows:
+        if row.candidate_id is None:
+            continue
+        try:
+            batch = db.get(ImageBatch, row.batch_id) if row.batch_id else None
+            path = resolve_candidate_path(project_root, batch, row.candidate_id, tier=tier, role=row.role)
+            apply_selection(project_root, row, path)
+            applied.append(row.role)
+        except Exception:
+            logger.warning(
+                "Brand image re-apply failed",
+                extra={"event": "brand_swap.reapply_failed", "project_id": str(project_id), "tier": tier, "role": row.role},
+                exc_info=True,
+            )
+    return applied
