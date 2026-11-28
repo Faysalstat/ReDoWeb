@@ -201,8 +201,9 @@ def test_reserialised_copy_falls_back_to_reference_rewrite(redesign):
     _write(seo / "images" / LOGO, (base / "images" / LOGO).read_bytes())
 
     swap.restore_original(root, sel)
+    # T3.10 (b): width follows the original 300x100 logo again (was 80).
     assert (seo / "index.html").read_text() == (
-        f'<img alt="Acme" class="logo" height="40" src="images/{LOGO}" width="80"/>'
+        f'<img alt="Acme" class="logo" height="40" src="images/{LOGO}" width="120"/>'
     )
     assert not (seo / "images" / "brand-logo.png").exists()
 
@@ -341,3 +342,150 @@ def test_reapply_updates_a_copy_built_after_the_switch(redesign, db):
         assert after[f"pro/full/{rel[len('pro/'):]}"] == data
     assert f'src="images/{LOGO}" alt="Acme" width="120" height="40"' in (full / "about-us.html").read_text()
     assert not (full / "images" / "brand-logo.png").exists()
+
+
+# --- T3.10: SEO-copy dimensions, crash safety, lock, re-apply hook ---------
+
+
+def test_seo_copy_original_restores_the_original_aspect_ratio(redesign):
+    """Swap logo -> SEO builds seo/ from the swapped site and re-serialises
+    it -> Original: the seo/ logo gets the original file's aspect ratio."""
+    root = redesign
+    base = root / "generated" / "pro"
+    shutil.rmtree(base / "seo")
+    sel = _sel("logo")
+    swap.apply_selection(root, sel, _candidates(root)["logo-2"])  # 100x100: width 40
+    seo = base / "seo"
+    _write(seo / "index.html", (
+        '<header><img alt="Acme" class="logo" height="40" src="images/brand-logo.png" width="40"/></header>'
+        '<p><img height="20" src="images/brand-logo.png" width="20"/></p>'
+    ))
+    _write(seo / "images" / "brand-logo.png", (base / "images" / "brand-logo.png").read_bytes())
+    _write(seo / "images" / LOGO, (base / "images" / LOGO).read_bytes())  # 300x100
+
+    swap.restore_original(root, sel)
+    assert (seo / "index.html").read_text() == (
+        f'<header><img alt="Acme" class="logo" height="40" src="images/{LOGO}" width="120"/></header>'
+        f'<p><img height="20" src="images/{LOGO}" width="60"/></p>'
+    )
+
+
+def test_crash_mid_apply_still_restores_byte_identically(redesign, monkeypatch):
+    root = redesign
+    before = _snapshot(root)
+    cands = _candidates(root)
+    sel = _sel("logo")
+    swap.apply_selection(root, sel, cands["logo-1"])
+
+    real_write = swap._write
+    calls = {"n": 0}
+
+    def flaky_write(path, text):
+        calls["n"] += 1
+        # _prepare's undo writes the 4 swapped html files (index x3 +
+        # about-us); fail on the 2nd write of the new apply after that.
+        if calls["n"] == 6:
+            raise OSError("disk full")
+        real_write(path, text)
+
+    monkeypatch.setattr(swap, "_write", flaky_write)
+    with pytest.raises(OSError):
+        swap.apply_selection(root, sel, cands["logo-2"])
+    assert calls["n"] == 6
+    # Some dirs carry the new candidate, some the original: the journal on
+    # disk knows exactly which.
+    preview_html = (root / "generated" / "pro" / "index.html").read_text()
+    assert 'width="40" height="40"' in preview_html
+    journal = json.loads((root / "brand_swap" / "pro" / "logo.json").read_text(encoding="utf-8"))
+    assert any('width="40" height="40"' in new for _, new in journal["dirs"]["preview"]["edits"]["index.html"])
+    monkeypatch.setattr(swap, "_write", real_write)
+
+    swap.restore_original(root, sel)
+    assert _snapshot(root) == before
+
+
+def test_crash_during_the_first_apply_still_restores(redesign, monkeypatch):
+    root = redesign
+    before = _snapshot(root)
+    sel = _sel("hero")
+    real_write = swap._write
+
+    def failing_second(path, text, _n=[0]):
+        _n[0] += 1
+        if _n[0] == 2:
+            raise OSError("boom")
+        real_write(path, text)
+
+    monkeypatch.setattr(swap, "_write", failing_second)
+    with pytest.raises(OSError):
+        swap.apply_selection(root, sel, _candidates(root)["hero-1"])
+    assert (root / "brand_swap" / "pro" / "hero.json").is_file()
+    assert sel.version == 0  # never reached _finish
+    monkeypatch.setattr(swap, "_write", real_write)
+    swap.restore_original(root, sel)
+    assert _snapshot(root) == before
+
+
+class _FakeBind:
+    def __init__(self, name):
+        self.dialect = type("D", (), {"name": name})()
+
+
+class _LockDb:
+    def __init__(self, dialect):
+        self.bind = _FakeBind(dialect)
+        self.executed = []
+
+    def get_bind(self):
+        return self.bind
+
+    def execute(self, stmt, params):
+        self.executed.append((str(stmt), params))
+
+
+def test_tier_lock_takes_a_per_project_tier_advisory_xact_lock():
+    pid = uuid.uuid4()
+    db = _LockDb("postgresql")
+    swap.tier_lock(db, pid, "pro")
+    ns, key = swap.tier_lock_key(pid, "pro")
+    assert db.executed == [("SELECT pg_advisory_xact_lock(:ns, :key)", {"ns": ns, "key": key})]
+    assert ns == swap.TIER_LOCK_NAMESPACE and -(2**31) <= key < 2**31
+    assert swap.tier_lock_key(pid, "pro") == (ns, key)
+    assert swap.tier_lock_key(pid, "premium") != (ns, key)
+    assert swap.tier_lock_key(uuid.uuid4(), "pro") != (ns, key)
+
+    sqlite = _LockDb("sqlite")
+    swap.tier_lock(sqlite, pid, "pro")
+    assert sqlite.executed == []
+
+
+def test_reapply_after_build_without_candidates_makes_no_db_call(redesign):
+    class NoDb:
+        def __getattr__(self, name):
+            raise AssertionError(f"db.{name} used")
+
+    before = _snapshot(redesign)
+    assert swap.reapply_after_build(NoDb(), redesign, uuid.uuid4(), "pro") == []
+    assert _snapshot(redesign) == before
+
+
+def test_reapply_after_build_never_raises(redesign, monkeypatch, caplog):
+    _candidates(redesign)
+    calls = []
+
+    class Db:
+        def get_bind(self):
+            return _FakeBind("sqlite")
+
+        def commit(self):
+            raise RuntimeError("commit failed")
+
+        def rollback(self):
+            calls.append("rollback")
+            raise RuntimeError("rollback failed too")
+
+    monkeypatch.setattr(swap, "reapply_if_selected", lambda *a: ["logo"])
+    with caplog.at_level("WARNING"):
+        assert swap.reapply_after_build(Db(), redesign, uuid.uuid4(), "pro") == []
+    assert calls == ["rollback"]
+    assert any(getattr(r, "event", None) == "brand_swap.reapply_failed" for r in caplog.records)

@@ -32,9 +32,22 @@ original_ref and removal of the data-rdw-swap marked insertions.
 width/height of a swapped <img>: when both are set, the height (the
 rendered size the design chose) is kept and the width follows the new
 image's real aspect ratio (Pillow); with one or neither nothing changes,
-because the browser then keeps the aspect ratio itself.
+because the browser then keeps the aspect ratio itself. The re-serialised
+fallback resets them the same way from the original file's real size.
+
+Locking: every caller of apply_selection / restore_original /
+reapply_if_selected must hold tier_lock(db, project_id, tier) for the whole
+call and commit (or roll back) right after, which releases it. It is a
+Postgres transaction-level advisory lock, so it serialises the API (T3.11
+swap route) and the queue worker (full-site / SEO re-apply hook) on the same
+(project, tier) without touching the Project row lock that purchase,
+full-site/SEO start and image_credit_service.start_run/settle_run take
+(project row, then wallet). Take tier_lock first and take no row lock after
+it in the same transaction; then no lock-order cycle with those paths exists.
+Don't hold it across an AI call.
 """
 
+import hashlib
 import json
 import logging
 import re
@@ -44,6 +57,7 @@ from io import BytesIO
 from pathlib import Path
 
 from PIL import Image
+from sqlalchemy import text
 
 from ..ai import image_postprocess
 from ..ai.site_generator import DARK_LOGO_ROLE, RDW_ATTR, RDW_HERO, RDW_LOGO
@@ -71,6 +85,26 @@ _STABLE_NAME_RE = re.compile(r"^brand-(logo|logo-dark|hero)\.(png|jpg|webp)$")
 
 class BrandSwapError(ValueError):
     """The swap can't run (bad tier/role/candidate or a path outside the project)."""
+
+
+TIER_LOCK_NAMESPACE = 0x52445753  # "RDWS": the classid of the two-key advisory lock
+
+
+def tier_lock_key(project_id, tier: str) -> tuple[int, int]:
+    """(namespace, signed 32-bit hash of "project_id:tier") for the two-key
+    pg_advisory_xact_lock, a key space apart from single-key locks."""
+    digest = hashlib.sha256(f"{project_id}:{tier}".encode("utf-8")).digest()
+    return TIER_LOCK_NAMESPACE, int.from_bytes(digest[:4], "big", signed=True)
+
+
+def tier_lock(db, project_id, tier: str) -> None:
+    """Blocks until this transaction holds the brand-swap lock of
+    (project, tier); released at commit/rollback. A no-op off Postgres
+    (SQLite unit tests have one connection anyway)."""
+    if db.get_bind().dialect.name != "postgresql":
+        return
+    namespace, key = tier_lock_key(project_id, tier)
+    db.execute(text("SELECT pg_advisory_xact_lock(:ns, :key)"), {"ns": namespace, "key": key})
 
 
 def _inside(base: Path, path: Path) -> Path:
@@ -268,18 +302,20 @@ def _undo(
 ) -> None:
     """Replays the journal backwards. Whatever is left (an SEO pass
     re-serialised a seeded copy) gets the `reverse` reference rewrite and
-    loses this role's data-rdw-swap insertions; a clean undo leaves neither."""
+    loses this role's data-rdw-swap insertions; a clean undo leaves neither.
+    Rewritten <img> width/height follow the original file's real size."""
     backup_root = _swap_root(project_root, tier) / "backup"
     for key, d in dirs:
         entry = journal["dirs"].get(key)
         if entry is None:
             continue
+        sizes = _original_sizes(backup_root, key, d, set(reverse.values()))
         for p in _site_files(d):
             rel = p.relative_to(d).as_posix()
             text = original = _read(p)
             for old, new in reversed(entry["edits"].get(rel, [])):
                 text = text.replace(new, old)
-            for old, new in _plan_text(text, p.suffix.lower() == ".css", reverse, {})[0]:
+            for old, new in _plan_text(text, p.suffix.lower() == ".css", reverse, sizes)[0]:
                 text = text.replace(old, new)
             text = _MARKED[role].sub("", text)
             if text != original:
@@ -295,6 +331,23 @@ def _undo(
             elif target.is_file() and not _ref_re(name).search(site_text):
                 target.unlink()
         journal["dirs"][key] = {"edits": {}, "images": []}
+
+
+def _original_sizes(backup_root: Path, key: str, d: Path, names: set[str]) -> dict[str, tuple[int, int]]:
+    """Real (w, h) of each original image: its backup (an overwritten
+    stable name) or the dir's own file. Unreadable files are skipped."""
+    sizes = {}
+    for name in names:
+        if not _IMAGE_EXTS.get(Path(name).suffix.lower()):
+            continue
+        for path in (backup_root / key / name, backup_root / "preview" / name, d / "images" / name):
+            if path.is_file():
+                try:
+                    sizes[name] = _size(path.read_bytes())
+                except Exception:
+                    pass
+                break
+    return sizes
 
 
 # --- originals and images ---------------------------------------------------
@@ -436,6 +489,18 @@ def apply_selection(project_root: Path, selection, candidate_path: Path) -> int:
 
     backup_root = _swap_root(project_root, tier) / "backup"
     status = {}
+    try:
+        _apply_dirs(dirs, journal, status, backup_root, new_site, role, stable, files, mapping, sizes)
+    finally:
+        # Crash-safe: whatever was edited before an exception is journaled
+        # (each edit is recorded before it is written), so Original can
+        # still undo it. A stale cached ZIP is dropped either way.
+        _save_journal(project_root, tier, role, journal)
+        _delete_cached_zip(project_root, tier)
+    return _finish(project_root, selection, journal, status, orig, orig_dark, "brand_swap.applied")
+
+
+def _apply_dirs(dirs, journal, status, backup_root, new_site, role, stable, files, mapping, sizes) -> None:
     for key, d in dirs:
         planned: dict[Path, list[list[str]]] = {}
         used: set[str] = set()
@@ -468,8 +533,8 @@ def apply_selection(project_root: Path, selection, candidate_path: Path) -> int:
             if target.is_file() and not backup.is_file():
                 backup.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(target, backup)
-            target.write_bytes(files[name])
             entry["images"] = sorted(set(entry["images"]) | {name})
+            target.write_bytes(files[name])
         for p, edits in planned.items():
             text = _read(p)
             done = []
@@ -478,10 +543,9 @@ def apply_selection(project_root: Path, selection, candidate_path: Path) -> int:
                     continue
                 text = text.replace(old, new)
                 done.append([old, new])
-            _write(p, text)
             entry["edits"][p.relative_to(d).as_posix()] = done
+            _write(p, text)
         status[key] = "applied"
-    return _finish(project_root, selection, journal, status, orig, orig_dark, "brand_swap.applied")
 
 
 def restore_original(project_root: Path, selection) -> int:
@@ -496,7 +560,8 @@ def restore_original(project_root: Path, selection) -> int:
 def reapply_if_selected(db, project_root: Path, project_id, tier: str) -> list[str]:
     """Re-applies the tier's chosen candidates after a full-site / SEO build.
     No selection row with a candidate -> returns [] without touching
-    anything. Failures are logged per role, never raised."""
+    anything. Failures are logged per role, never raised. The caller holds
+    tier_lock and commits (see reapply_after_build)."""
     from ..models import BrandImageSelection, ImageBatch
 
     rows = (
@@ -520,3 +585,30 @@ def reapply_if_selected(db, project_root: Path, project_id, tier: str) -> list[s
                 exc_info=True,
             )
     return applied
+
+
+def reapply_after_build(db, project_root: Path, project_id, tier: str) -> list[str]:
+    """The full-site / SEO re-apply hook, called after the job's own
+    "succeeded" commit. Without a brand_candidates/{tier}/ folder no
+    selection can apply, so it returns [] before any DB call. Otherwise it
+    takes tier_lock, re-applies and commits in its own short transaction.
+    Never raises: a failure is logged as brand_swap.reapply_failed and the
+    transaction rolled back, so the finished job stays succeeded."""
+    try:
+        if not (Path(project_root) / CANDIDATES_DIR / tier).is_dir():
+            return []
+        tier_lock(db, project_id, tier)
+        applied = reapply_if_selected(db, Path(project_root), project_id, tier)
+        db.commit()
+        return applied
+    except Exception:
+        logger.warning(
+            "Brand image re-apply failed",
+            extra={"event": "brand_swap.reapply_failed", "project_id": str(project_id), "tier": tier},
+            exc_info=True,
+        )
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        return []

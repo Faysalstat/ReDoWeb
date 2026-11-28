@@ -14,7 +14,7 @@ from ..config import get_settings
 from ..db.session import SessionLocal
 from ..models import Blueprint, GenerationJob, GenerationOutput, Project, TokenUsageLog
 from ..schemas.draft import NewSiteAnswers
-from ..services import model_config_service, token_usage_service
+from ..services import brand_swap_service, model_config_service, token_usage_service
 from ..services.blueprint_service import build_blueprint_row
 from ..services.preview_service import build_preview_url_path
 from .tasks_brief import _load_draft
@@ -252,6 +252,9 @@ def generate_full_site_task(project_id: str, tier: str, job_id: str) -> dict:
         job.overall_status = "succeeded"
         job.finished_at = datetime.now(timezone.utc)
         db.commit()
+        # Phase 2 T3.10: the new full/ build uses the tier's chosen logo /
+        # hero. Its own short locked transaction; never raises.
+        brand_swap_service.reapply_after_build(db, project_root, project.id, tier)
         return result
     finally:
         db.close()

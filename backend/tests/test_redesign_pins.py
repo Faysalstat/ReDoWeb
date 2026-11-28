@@ -1341,3 +1341,171 @@ def test_generate_full_site_task_redesign_review_and_build_calls_pinned(full_sit
     assert env.job.overall_status == "succeeded"
     written = json.loads((env.root / "blueprint" / "blueprint.json").read_text(encoding="utf-8"))
     assert [page["page_url"] for page in written["pages"]] == [page.page_url for page in env.scraped.pages]
+
+
+# --- 11. full-site / SEO tasks without a brand selection (protects T3.10) ----
+
+
+def _tree(base: Path) -> dict[str, bytes]:
+    return {p.relative_to(base).as_posix(): p.read_bytes() for p in sorted(base.rglob("*")) if p.is_file()}
+
+
+FULL_SITE_SESSION_EVENTS = [
+    ("get", "Project"),
+    ("get", "GenerationJob"),
+    ("first", "GenerationJob"),
+    ("first", "TokenUsageLog.model_name"),
+    ("commit",),
+    ("close",),
+]
+
+
+def test_generate_full_site_task_without_selection_session_and_output_pinned(full_site_task_env):
+    """T3.10 adds a brand re-apply step after the job's commit. A redesign
+    that never ran an image agent (no brand_candidates/ folder) must make
+    exactly these session calls and leave the built files untouched."""
+    env = full_site_task_env
+    full = env.root / "generated" / "pro" / "full"
+    full.mkdir(parents=True)
+    (full / "index.html").write_text('<img src="images/logo.png" width="120" height="40">', encoding="utf-8")
+    (full / "style.css").write_text(".hero{background:url(images/hero.jpg)}", encoding="utf-8")
+    before = _tree(env.root / "generated")
+
+    env.task.generate_full_site_task(TASK_PROJECT_ID, "pro", str(env.job.id))
+
+    assert env.session.events == FULL_SITE_SESSION_EVENTS
+    assert [type(obj).__name__ for obj in env.session.added] == ["Blueprint", "GenerationOutput"]
+    assert env.job.overall_status == "succeeded"
+    assert _tree(env.root / "generated") == before
+    assert not (env.root / "brand_swap").exists()
+
+
+class _SeoQuery:
+    def __init__(self, session, target):
+        self.session = session
+        self.target = getattr(target, "__name__", None) or str(target)
+
+    def filter(self, *args):
+        return self
+
+    def order_by(self, *args):
+        return self
+
+    def first(self):
+        self.session.events.append(("first", self.target))
+        # The first lookup is the full_site scope: none, so the preview is used.
+        if self.target == "GenerationJob" and self.session.lookups > 0:
+            return self.session.preview_job
+        self.session.lookups += 1
+        return None
+
+
+class _SeoSession(_FullSiteSession):
+    def __init__(self, project, job, preview_job):
+        super().__init__(project, job, preview_job, None)
+        self.lookups = 0
+
+    def query(self, target):
+        return _SeoQuery(self, target)
+
+
+@pytest.fixture
+def seo_task_env(monkeypatch, tmp_path):
+    """run_seo_task with a recording fake session, a fake run_seo_pass that
+    edits the seo/ copy, and progress persistence captured in memory."""
+    from app.services import job_progress
+    from app.workers import tasks_seo
+
+    monkeypatch.setenv("REDOWEBS_STORAGE_ROOT", str(tmp_path))
+    tasks_seo.get_settings.cache_clear()
+    root = tmp_path / "projects" / TASK_PROJECT_ID
+    (root / "blueprint").mkdir(parents=True)
+    (root / "blueprint" / "blueprint.json").write_text(
+        json.dumps(_review_scraped().model_dump(mode="json")), encoding="utf-8"
+    )
+    (root / "metadata.json").write_text(json.dumps({"source_url": "https://acme.example.com/"}), encoding="utf-8")
+    preview = root / "generated" / "pro"
+    (preview / "images").mkdir(parents=True)
+    (preview / "index.html").write_text(
+        '<html><head><title>Acme</title></head><body><img src="images/logo.png" width="120" height="40"></body></html>',
+        encoding="utf-8",
+    )
+    (preview / "images" / "logo.png").write_bytes(_png())
+
+    project = types.SimpleNamespace(
+        id=uuid.UUID(TASK_PROJECT_ID), user_id=TASK_USER_ID, kind="redesign", source_url="https://acme.example.com/"
+    )
+    job = types.SimpleNamespace(id=uuid.uuid4(), overall_status="running", failure_reason=None, finished_at=None)
+    preview_output = types.SimpleNamespace(template_used="tpl_prompt.txt", output_storage_path="generated/pro")
+    preview_job = types.SimpleNamespace(id=uuid.uuid4(), scope="preview", output=preview_output)
+    preview_output.job = preview_job
+    session = _SeoSession(project, job, preview_job)
+    monkeypatch.setattr(tasks_seo, "SessionLocal", lambda: session)
+    monkeypatch.setattr(tasks_seo, "check_free_disk_space", lambda: None)
+    monkeypatch.setattr(tasks_seo.model_config_service, "get_generation_model", lambda tier, db: "gen/model-y")
+    monkeypatch.setattr(
+        tasks_seo.token_usage_service, "record_usage", lambda db, **kw: types.SimpleNamespace(cost_estimate_usd=0.0)
+    )
+    persisted: list = []
+    monkeypatch.setattr(job_progress, "persist_to_db", lambda job_id, state: persisted.append(json.loads(json.dumps(state))))
+    passes: list = []
+
+    def fake_seo_pass(seo_dir, **kwargs):
+        passes.append((seo_dir, sorted(kwargs)))
+        page = seo_dir / "index.html"
+        page.write_text(page.read_text(encoding="utf-8").replace("<title>Acme</title>", "<title>Acme | Home</title>"), encoding="utf-8")
+        return {
+            "summary": "ok",
+            "usage": {"prompt_tokens": 2, "completion_tokens": 1},
+            "iterations": 1,
+            "model": "gen/model-y",
+            "report": {"edits": 1, "pages_edited": ["index.html"]},
+        }
+
+    monkeypatch.setattr(tasks_seo, "run_seo_pass", fake_seo_pass)
+    yield types.SimpleNamespace(
+        task=tasks_seo, session=session, job=job, root=root, persisted=persisted, passes=passes
+    )
+    tasks_seo.get_settings.cache_clear()
+
+
+SEO_SESSION_EVENTS = [
+    ("get", "Project"),
+    ("get", "GenerationJob"),
+    ("first", "GenerationJob"),
+    ("first", "GenerationJob"),
+    ("commit",),
+    ("close",),
+]
+
+
+def test_run_seo_task_without_selection_session_and_output_pinned(seo_task_env):
+    """T3.10 adds a brand re-apply step after the SEO job's commit. Without
+    a brand_candidates/ folder the session calls, the seo/ output, the
+    progress log and the returned dict stay exactly as before."""
+    env = seo_task_env
+    result = env.task.run_seo_task(TASK_PROJECT_ID, "pro", str(env.job.id))
+
+    assert result == {"output_dir": "generated/pro/seo", "report": {"edits": 1, "pages_edited": ["index.html"]}}
+    assert env.session.events == SEO_SESSION_EVENTS
+    assert [type(obj).__name__ for obj in env.session.added] == ["GenerationOutput"]
+    assert env.job.overall_status == "succeeded"
+    seo = env.root / "generated" / "pro" / "seo"
+    assert _tree(seo) == {
+        "images/logo.png": _png(),
+        "index.html": (
+            b'<html><head><title>Acme | Home</title></head><body><img src="images/logo.png" width="120" height="40">'
+            b"</body></html>"
+        ),
+    }
+    final = env.persisted[-1]
+    assert final["status"] == "succeeded"
+    assert [entry["message"] for entry in final["log"]] == [
+        "Copying your site",
+        "Working on a copy of the single-page site (2 file(s)); the original stays untouched",
+        "Public address: https://acme.example.com · model: gen/model-y",
+        "Saving",
+        "Tokens: 2 in / 1 out · est. $0.0000 · 1 step(s)",
+    ]
+    assert final["detail"] == "1 edit(s) on 1 page(s) · sitemap, robots.txt and llms.txt added"
+    assert not (env.root / "brand_swap").exists()

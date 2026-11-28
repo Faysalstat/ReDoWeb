@@ -14,7 +14,7 @@ from ..config import get_settings
 from ..db.session import SessionLocal
 from ..errors import user_facing_message
 from ..models import GenerationJob, GenerationOutput, Project
-from ..services import model_config_service, token_usage_service
+from ..services import brand_swap_service, model_config_service, token_usage_service
 from ..services.job_progress import JobProgress, Step
 from ..services.preview_service import build_preview_url_path
 from ..services.storage_capacity_service import check_free_disk_space
@@ -173,6 +173,9 @@ def run_seo_task(project_id: str, tier: str, job_id: str) -> dict:
         job.overall_status = "succeeded"
         job.finished_at = datetime.now(timezone.utc)
         db.commit()
+        # Phase 2 T3.10: the new seo/ copy uses the tier's chosen logo /
+        # hero. Its own short locked transaction; never raises.
+        brand_swap_service.reapply_after_build(db, project_root, project.id, tier)
         report = result["report"]
         progress.succeed(
             f"{report.get('edits', 0)} edit(s) on {len(report.get('pages_edited', []))} page(s) · "
