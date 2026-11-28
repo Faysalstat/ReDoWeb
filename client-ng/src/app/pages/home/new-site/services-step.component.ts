@@ -37,8 +37,8 @@ import { LIMITS, StepErrors, WizardForm } from './wizard-form';
             [name]="'service-title-' + i"
             [maxlength]="limits.serviceTitle"
             [(ngModel)]="service.title"
-            [attr.aria-invalid]="!!errors()['service-title-' + i] || null"
-            [attr.aria-describedby]="errors()['service-title-' + i] ? 'nsw-service-title-' + i + '-error' : null"
+            [attr.aria-invalid]="!!errors()['service-title-' + i] || (i === 0 && !!errors()['services']) || null"
+            [attr.aria-describedby]="titleDescribedBy(i)"
           />
           @if (errors()['service-title-' + i]; as message) {
             <p [id]="'nsw-service-title-' + i + '-error'" class="mt-1 text-xs text-destructive">{{ message }}</p>
@@ -81,6 +81,15 @@ export class ServicesStepComponent {
 
   protected get f(): WizardForm {
     return this.form();
+  }
+
+  /** A title's own error, else (first title only) the list-level
+   * "add at least one service" error, so focusFirstInvalid() lands here. */
+  protected titleDescribedBy(i: number): string | null {
+    if (this.errors()[`service-title-${i}`]) {
+      return `nsw-service-title-${i}-error`;
+    }
+    return i === 0 && this.errors()['services'] ? 'nsw-services-error' : null;
   }
 
   protected add(): void {

@@ -51,7 +51,7 @@
               <div class="flex-1 min-w-0">
                 <p class="font-medium text-sm truncate" [title]="project.source_url">{{ project.source_url }}</p>
                 <div class="flex flex-wrap items-center gap-2 mt-1">
-                  <app-status-pill [status]="project.status" />
+                  <app-status-pill [status]="project.status" [kind]="project.kind" />
                   @if (project.purchased_tiers.length > 0) {
                     <span class="text-xs px-2 py-0.5 rounded-full border font-medium bg-green-500/10 text-green-400 border-green-500/20" title="Paid for — re-downloading is free">
                       Paid{{ project.purchased_tiers.length > 1 ? ' · ' + paidLabels(project.purchased_tiers) : '' }}
@@ -65,9 +65,9 @@
                 @if (!isTerminal(project.status)) {
                   <div class="flex items-center gap-2 mt-2">
                     <div class="w-32 h-1.5 bg-muted rounded-full overflow-hidden">
-                      <div class="h-full rounded-full bg-gradient-to-r from-primary to-purple-400 transition-[width] duration-700" [style.width.%]="stagePercent(project.status)"></div>
+                      <div class="h-full rounded-full bg-gradient-to-r from-primary to-purple-400 transition-[width] duration-700" [style.width.%]="stagePercent(project.status, project.kind)"></div>
                     </div>
-                    <span class="text-xs text-muted-foreground tabular-nums">{{ stagePercent(project.status) }}%</span>
+                    <span class="text-xs text-muted-foreground tabular-nums">{{ stagePercent(project.status, project.kind) }}%</span>
                   </div>
                 }
               </div>
@@ -132,11 +132,11 @@
     </div>
     <h2 id="expired-dialog-title" class="text-xl font-bold mb-2">This preview has expired</h2>
     <p class="text-muted-foreground text-sm leading-relaxed mb-3">
-      We keep previews of designs that weren't bought for a limited time, then remove them to save space. The redesigns for
+      We keep previews of designs that weren't bought for a limited time, then remove them to save space. The {{ expiredProject()?.kind === 'new' ? 'designs' : 'redesigns' }} for
       <strong class="text-foreground break-all">{{ expiredProject()?.source_url }}</strong>
       are no longer available, so they can't be viewed or bought.
     </p>
-    <p class="text-muted-foreground text-sm mb-6">Submit the site again to get fresh redesigns.</p>
+    <p class="text-muted-foreground text-sm mb-6">{{ expiredProject()?.kind === 'new' ? 'Use "Design a new website" again to get fresh designs.' : 'Submit the site again to get fresh redesigns.' }}</p>
     <div class="flex flex-col sm:flex-row gap-2">
       <button uiButton variant="outline" type="button" class="flex-1" (click)="expiredDialog.close()">Close</button>
       <a

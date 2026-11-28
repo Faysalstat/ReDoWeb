@@ -47,7 +47,7 @@
   <form class="mt-6" novalidate (ngSubmit)="next()">
     <h3 #stepHeading tabindex="-1" class="text-lg font-bold mb-4 outline-none">{{ step().title }}</h3>
 
-    <div #stepBody (input)="onEdited()" (change)="onEdited()" (click)="onEdited()">
+    <div #stepBody (input)="onEdited()" (change)="onEdited()" (click)="onClicked($event)">
       @switch (step().id) {
         @case ('basics') {
           <app-new-site-basics-step [form]="form" [errors]="errors()" [industries]="industries()" />
@@ -111,7 +111,12 @@
     @if (saveError() || hasErrors()) {
       <div class="mt-4 p-3 rounded-lg bg-destructive/10 text-destructive text-sm flex items-center gap-2" role="alert">
         <lucide-icon [img]="icons.AlertTriangle" class="w-4 h-4 shrink-0" />
-        {{ saveError() || 'Please check the highlighted fields.' }}
+        <span>
+          {{ saveError() || 'Please check the highlighted fields.' }}
+          @if (needsCredits() && saveError()) {
+            <a routerLink="/pricing" class="underline font-semibold">Buy credits</a>, then submit again. Your answers are saved.
+          }
+        </span>
       </div>
     }
 
@@ -121,20 +126,23 @@
         variant="outline"
         type="button"
         class="h-11 px-6 rounded-xl"
-        [disabled]="stepIndex() === 0 || saving()"
+        [disabled]="stepIndex() === 0 || saving() || submitting()"
         (click)="back()"
       >
         <lucide-icon [img]="icons.ArrowLeft" class="w-4 h-4" /> Back
       </button>
       @if (step().id === 'review') {
-        <!-- T6.5 enables this (submitAvailable) and implements submit(). -->
         <button
           uiButton
           type="submit"
           class="h-11 px-6 rounded-xl text-white bg-green-500 hover:bg-green-600"
-          [disabled]="!submitAvailable || !consent() || incompleteRequired().length > 0"
+          [disabled]="submitting() || !consent() || incompleteRequired().length > 0"
         >
-          Create my website <lucide-icon [img]="icons.ArrowRight" class="w-4 h-4" />
+          @if (submitting()) {
+            <lucide-icon [img]="icons.Loader2" class="w-4 h-4 animate-spin" /> Creating…
+          } @else {
+            Create my website <lucide-icon [img]="icons.ArrowRight" class="w-4 h-4" />
+          }
         </button>
       } @else {
         <button uiButton type="submit" class="h-11 px-6 rounded-xl" [disabled]="saving()">
@@ -146,8 +154,5 @@
         </button>
       }
     </div>
-    @if (step().id === 'review' && !submitAvailable) {
-      <p class="mt-3 text-xs text-muted-foreground sm:text-right">Submitting opens soon. Your answers are saved.</p>
-    }
   </form>
 }

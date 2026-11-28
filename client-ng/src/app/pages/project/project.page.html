@@ -5,9 +5,14 @@
         <lucide-icon [img]="icons.ArrowLeft" class="w-4 h-4" /> History
       </a>
       @if (status(); as s) {
+        @if (s.kind === 'new') {
+          <!-- New site: no live site to link to, so the site name and no globe -->
+          <span class="text-sm text-muted-foreground truncate max-w-full">{{ siteLabel() }}</span>
+        } @else {
         <a [href]="s.source_url" target="_blank" rel="noopener" class="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground truncate max-w-full">
           <lucide-icon [img]="icons.Globe" class="w-4 h-4 shrink-0" /> <span class="truncate">{{ s.source_url }}</span>
         </a>
+        }
       }
     </div>
 
@@ -23,7 +28,7 @@
             </div>
             <div class="min-w-0">
               <p class="text-xs font-bold text-muted-foreground tracking-widest uppercase">{{ statusLabelFor(stage()) }}</p>
-              <h1 class="text-2xl sm:text-3xl font-black mt-1">Redesigning your site</h1>
+              <h1 class="text-2xl sm:text-3xl font-black mt-1">{{ isNewSite() ? 'Designing your site' : 'Redesigning your site' }}</h1>
             </div>
           </div>
 
@@ -36,7 +41,7 @@
           </div>
 
           <ol class="mt-8 space-y-3">
-            @for (st of stages; track st.key) {
+            @for (st of progressStages(); track st.key) {
               @let state = stepStatus(st.key);
               <li
                 class="flex items-center gap-4 p-4 rounded-xl border transition-all"
@@ -86,16 +91,16 @@
             </div>
             <div>
               <p class="font-semibold leading-tight">What's happening</p>
-              <p class="text-xs text-white/70">Redesign engine • Working</p>
+              <p class="text-xs text-white/70">{{ isNewSite() ? 'Design engine' : 'Redesign engine' }} • Working</p>
             </div>
           </div>
           <div class="p-4 space-y-4">
             <div class="max-w-full px-4 py-2.5 rounded-2xl rounded-bl-none bg-muted text-sm leading-relaxed">
-              We never touch your live site during this — we're only reading it to build the replacement. You can close this tab;
+              {{ workingNote() }} You can close this tab;
               find this project anytime under <a routerLink="/history" class="text-primary hover:underline">History</a>.
             </div>
             <div class="px-4 py-2.5 rounded-2xl rounded-bl-none bg-muted text-sm leading-relaxed">
-              Working on <strong class="break-all">{{ status()?.source_url }}</strong>
+              Working on <strong class="break-all">{{ siteLabel() }}</strong>
               <span class="inline-flex gap-1 ml-1 align-middle" aria-hidden="true">
                 <span class="w-1.5 h-1.5 bg-muted-foreground rounded-full animate-bounce"></span>
                 <span class="w-1.5 h-1.5 bg-muted-foreground rounded-full animate-bounce [animation-delay:0.2s]"></span>
@@ -122,7 +127,7 @@
           <div class="mt-8 p-6 rounded-2xl border border-border/50 bg-card/50 text-left">
             <p class="text-xs font-bold text-muted-foreground tracking-widest uppercase">Retry a single tier</p>
             <p class="text-sm text-muted-foreground mt-2">
-              Your site was already crawled and analysed — retrying reuses that work, so there's no re-crawl and no extra credits.
+              {{ isNewSite() ? "Your brief was already turned into a site plan — retrying reuses it, so there are no extra credits." : "Your site was already crawled and analysed — retrying reuses that work, so there's no re-crawl and no extra credits." }}
             </p>
             <ng-container *ngTemplateOutlet="tierFailures" />
           </div>
@@ -206,9 +211,9 @@
           <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
             <div class="min-w-0">
               <div class="flex flex-wrap items-center gap-3">
-                <h1 class="text-2xl sm:text-3xl font-black truncate">{{ s.blueprint?.site_name || 'Your modernized site' }}</h1>
+                <h1 class="text-2xl sm:text-3xl font-black truncate">{{ s.blueprint?.site_name || (s.kind === 'new' ? 'Your new site' : 'Your modernized site') }}</h1>
                 <span class="inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full border font-medium bg-green-500/10 text-green-400 border-green-500/20">
-                  <span class="w-1.5 h-1.5 rounded-full bg-green-400"></span> Redesign complete
+                  <span class="w-1.5 h-1.5 rounded-full bg-green-400"></span> {{ s.kind === 'new' ? 'Design complete' : 'Redesign complete' }}
                 </span>
               </div>
               <p class="text-sm text-muted-foreground mt-1">{{ tierLabel(gen.tier) }} tier · generated in {{ formattedElapsed }}</p>
@@ -552,7 +557,7 @@
               <div class="p-5 rounded-2xl border border-border/50 bg-card/50">
                 <p class="text-xs font-bold text-muted-foreground tracking-widest uppercase mb-4">What changed</p>
                 <ul class="space-y-3 text-sm">
-                  @for (line of changeList; track line) {
+                  @for (line of changeLines(); track line) {
                     <li class="flex items-start gap-3"><lucide-icon [img]="icons.Check" class="w-4 h-4 mt-0.5 text-green-400" /><span>{{ line }}</span></li>
                   }
                   <li class="flex items-start gap-3">
@@ -563,7 +568,7 @@
                       <span>{{ gen.contrast_warnings.length }} contrast issue{{ gen.contrast_warnings.length === 1 ? '' : 's' }} flagged below</span>
                     }
                   </li>
-                  <li class="flex items-start gap-3"><lucide-icon [img]="icons.Check" class="w-4 h-4 mt-0.5 text-green-400" /><span>Your original copy and contact details, kept as-is</span></li>
+                  <li class="flex items-start gap-3"><lucide-icon [img]="icons.Check" class="w-4 h-4 mt-0.5 text-green-400" /><span>{{ s.kind === 'new' ? 'Built only from the details you gave us in the wizard' : 'Your original copy and contact details, kept as-is' }}</span></li>
                 </ul>
               </div>
 
@@ -615,8 +620,7 @@
             </div>
             <h1 class="text-2xl sm:text-3xl font-black mb-3">This preview has expired</h1>
             <p class="text-muted-foreground">
-              We keep previews of designs that weren't bought for a limited time to save space. Submit the site again to get fresh
-              redesigns.
+              We keep previews of designs that weren't bought for a limited time to save space. {{ s.kind === 'new' ? 'Use "Design a new website" again to get fresh designs.' : 'Submit the site again to get fresh redesigns.' }}
             </p>
             <button uiButton variant="outline" type="button" class="mt-8 h-11 px-6 rounded-xl" (click)="tryAgain()">
               Start over with this or another site

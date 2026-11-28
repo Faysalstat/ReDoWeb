@@ -3,11 +3,13 @@ import { Component, ElementRef, OnDestroy, OnInit, computed, signal, viewChild }
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 import { AlertTriangle, ArrowLeft, ArrowRight, Loader2, LogIn, LucideAngularModule } from 'lucide-angular';
+import { Observable, of, switchMap } from 'rxjs';
 
 import { AuthService } from '../../../core/auth.service';
 import { DraftImageRole, DraftResponse, IndustryItem, NewSiteAnswers } from '../../../core/redowebs-api.models';
 import { RedoWebsApiService } from '../../../core/redowebs-api.service';
 import { WalletService } from '../../../core/wallet.service';
+import { rememberLastProjectId } from '../../../shared/design/last-project';
 import { UiButton } from '../../../shared/ui/button.directive';
 import { BasicsStepComponent } from './basics-step.component';
 import { BrandImageStepComponent } from './brand-image-step.component';
@@ -25,6 +27,7 @@ import {
   WIZARD_STEPS,
   WizardForm,
   checkImageFile,
+  clearMirror,
   emptyForm,
   emptyImageState,
   formFromAnswers,
@@ -60,7 +63,8 @@ function payloadKey(step: StepId, form: WizardForm): string {
  * Every edit is also mirrored to localStorage (wizard-form.ts explains the
  * restore rule). Steps 6-7 (logo, hero) aren't answers: an upload goes
  * straight to the draft (POST /drafts/{id}/upload) and "Create with AI after
- * I buy" is nothing selected, so Next on them saves nothing. Submit is T6.5. */
+ * I buy" is nothing selected, so Next on them saves nothing. Submit (on
+ * the review step) saves what's left and creates the project. */
 @Component({
   selector: 'app-new-site-wizard',
   standalone: true,
@@ -106,8 +110,10 @@ export class NewSiteWizardComponent implements OnInit, OnDestroy {
   protected readonly hasErrors = computed(() => Object.keys(this.errors()).length > 0);
   protected readonly progress = computed(() => Math.round(((this.stepIndex() + 1) / this.steps.length) * 100));
 
-  /** T6.5 sets this to true and implements submit(). */
-  protected readonly submitAvailable = false;
+  /** Submit in flight (saving the last steps, then POST /projects/new-site). */
+  protected readonly submitting = signal(false);
+  /** A 402 on submit: the error box also shows a "Buy credits" link. */
+  protected readonly needsCredits = signal(false);
 
   /** Edited in place by the step components (ngModel). */
   protected form: WizardForm = emptyForm();
@@ -174,7 +180,15 @@ export class NewSiteWizardComponent implements OnInit, OnDestroy {
     });
   }
 
-  /** Any input/change/click inside the step: keep the local mirror current. */
+  /** A click only counts as an edit on a button (add/remove a service or a
+   * colour): those change the form without an input/change event. */
+  protected onClicked(event: Event): void {
+    if ((event.target as HTMLElement | null)?.closest('button')) {
+      this.onEdited();
+    }
+  }
+
+  /** Any input/change inside the step: keep the local mirror current. */
   protected onEdited(): void {
     const id = this.draftId();
     if (!id || this.step().id === 'review') {
@@ -186,7 +200,7 @@ export class NewSiteWizardComponent implements OnInit, OnDestroy {
 
   protected next(): void {
     const step = this.step();
-    if (this.saving()) {
+    if (this.saving() || this.submitting()) {
       return;
     }
     if (step.id === 'review') {
@@ -248,7 +262,7 @@ export class NewSiteWizardComponent implements OnInit, OnDestroy {
 
   /** Back never saves and never loses answers: they stay in `form`. */
   protected back(): void {
-    if (this.stepIndex() > 0 && !this.saving()) {
+    if (this.stepIndex() > 0 && !this.saving() && !this.submitting()) {
       this.goTo(this.stepIndex() - 1);
     }
   }
@@ -323,18 +337,141 @@ export class NewSiteWizardComponent implements OnInit, OnDestroy {
     return this.steps.filter((s) => REQUIRED_STEPS.includes(s.id) && Object.keys(validateStep(s.id, this.form)).length);
   }
 
-  /** Stub for T6.5: it saves any unsaved step, then submitNewSite(draftId,
-   * consent) -> clearMirror(draftId) -> wallet.refresh() -> /projects/:id.
-   * Until then the Submit button stays disabled (submitAvailable). */
+  /** Saves any unsaved step (one PATCH), then POST /projects/new-site ->
+   * clearMirror(draftId) -> wallet.refresh() -> /projects/:id. The button
+   * stays disabled while this runs, and on success until we navigate. */
   protected submit(): void {
+    if (this.submitting()) {
+      return;
+    }
     if (!this.consent()) {
       this.errors.set({ consent: 'Please tick the box to confirm.' });
       this.focusFirstInvalid();
       return;
     }
-    if (!this.submitAvailable) {
+    const incomplete = this.incompleteRequired();
+    if (incomplete.length) {
+      this.editStep(incomplete[0].id);
+      this.errors.set(validateStep(incomplete[0].id, this.form));
+      this.focusFirstInvalid();
       return;
     }
+    const draftId = this.draftId();
+    if (!draftId) {
+      return;
+    }
+    // Unsaved edits on a step reached by Edit/Back: validate them like Next.
+    const answers: NewSiteAnswers = {};
+    for (const s of this.steps) {
+      if (!this.unsaved.has(s.id) || s.id === 'review' || isImageStep(s.id)) {
+        continue;
+      }
+      const stepErrors = validateStep(s.id, this.form);
+      if (Object.keys(stepErrors).length) {
+        this.editStep(s.id);
+        this.errors.set(stepErrors);
+        this.focusFirstInvalid();
+        return;
+      }
+      Object.assign(answers, stepPayload(s.id, this.form));
+    }
+    if (answers.domain !== undefined) {
+      this.form.domain = answers.domain ?? '';
+    }
+
+    this.submitting.set(true);
+    this.saveError.set('');
+    this.needsCredits.set(false);
+    const save$: Observable<unknown> = Object.keys(answers).length ? this.api.saveDraftStep(draftId, answers) : of(null);
+    save$
+      .pipe(
+        switchMap(() => {
+          // The PATCH went through: nothing left unsaved.
+          this.unsaved.clear();
+          mirrorForm(draftId, this.form, false);
+          return this.api.submitNewSite(draftId, true);
+        }),
+      )
+      .subscribe({
+        next: (res) => {
+          clearMirror(draftId);
+          this.wallet.refresh();
+          rememberLastProjectId(res.project_id);
+          this.router.navigate(['/projects', res.project_id]);
+        },
+        error: (err: HttpErrorResponse) => {
+          this.submitting.set(false);
+          this.onSubmitError(draftId, err);
+        },
+      });
+  }
+
+  private onSubmitError(draftId: string, err: HttpErrorResponse): void {
+    switch (err.status) {
+      case 0:
+        this.saveError.set("Couldn't reach the server. Check your connection and try again.");
+        return;
+      case 402: {
+        // Same server message the redesign submit shows, plus a Buy credits link.
+        const message = this.messageFor(err, 'Insufficient credits to start a generation');
+        this.needsCredits.set(true);
+        this.saveError.set(/[.!?]$/.test(message) ? message : `${message}.`);
+        return;
+      }
+      case 409:
+        // Already submitted (another tab, or a lost response): open that project.
+        this.api.getDraft(draftId).subscribe({
+          next: (draft) => {
+            if (draft.submitted_project_id) {
+              clearMirror(draftId);
+              this.router.navigate(['/projects', draft.submitted_project_id]);
+            } else {
+              this.load();
+            }
+          },
+          error: () => this.router.navigate(['/history']),
+        });
+        return;
+      case 410:
+        // Expired: reopening resets the same draft and restores the local copy.
+        this.load();
+        this.saveError.set('Your draft had expired, so we reopened it. Please check your answers and submit again.');
+        return;
+      case 422: {
+        const message = this.messageFor(err, 'Please finish the wizard first.');
+        const step = this.stepForMissing(message);
+        if (step) {
+          this.editStep(step);
+        }
+        this.saveError.set(message);
+        return;
+      }
+      case 503:
+        this.saveError.set(
+          this.messageFor(err, "We can't take new sites right now. Your answers are saved, please try again in a few minutes."),
+        );
+        return;
+      default:
+        this.saveError.set(this.messageFor(err, "We couldn't create your site. Please try again."));
+    }
+  }
+
+  /** First wizard step named in the submit route's "(missing: a, b)" 422. */
+  private stepForMissing(message: string): StepId | null {
+    const list = /\(missing: ([^)]*)\)/.exec(message)?.[1];
+    if (!list) {
+      return null;
+    }
+    const fields = list.split(',').map((f) => f.trim());
+    const owners: Record<string, StepId> = {
+      business_name: 'basics',
+      industry: 'basics',
+      description: 'basics',
+      services: 'services',
+      style_card: 'style',
+    };
+    const step = this.steps.find((s) => fields.some((f) => owners[f] === s.id));
+    return step?.id ?? null;
   }
 
   private goTo(index: number): void {

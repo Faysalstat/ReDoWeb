@@ -1,6 +1,7 @@
 import { signal } from '@angular/core';
 
 import { BadgeVariant } from '../admin/ui/badge/badge.component';
+import { ProjectKind } from './redowebs-api.models';
 
 /** Shared mapping from raw backend `Project.status` strings to the UI's
  * 3-stage pipeline (crawl -> extract -> generate). Used by the generation
@@ -48,31 +49,52 @@ const STATUS_LABELS: Record<string, string> = {
   rejected: 'Rejected',
 };
 
-export function stageOf(status: string): Stage {
-  return BACKEND_STATUS_TO_STAGE[status] ?? 'crawling';
+/** Phase 2 (PRD-phase2 FR-P2-25): a `kind === 'new'` project has no crawl.
+ * The same statuses map to two stages, "Understanding your brief"
+ * ('extracting', which `pending` joins) and "Generating". Every other kind
+ * (or none) keeps the 3-stage redesign pipeline above, unchanged. */
+export const NEW_SITE_STAGE_ORDER: Stage[] = ['extracting', 'generating'];
+
+const NEW_SITE_STATUS_LABELS: Record<string, string> = {
+  crawling: 'Understanding your brief',
+  crawled: 'Understanding your brief',
+  extracting_blueprint: 'Understanding your brief',
+};
+
+export function stageOrderFor(kind?: ProjectKind | null): Stage[] {
+  return kind === 'new' ? NEW_SITE_STAGE_ORDER : STAGE_ORDER;
+}
+
+export function stageOf(status: string, kind?: ProjectKind | null): Stage {
+  const stage = BACKEND_STATUS_TO_STAGE[status] ?? 'crawling';
+  return kind === 'new' && stage === 'crawling' ? 'extracting' : stage;
 }
 
 export function isTerminal(status: string): boolean {
   return TERMINAL_STATUSES.has(status);
 }
 
-export function statusLabel(status: string): string {
+export function statusLabel(status: string, kind?: ProjectKind | null): string {
+  if (kind === 'new' && NEW_SITE_STATUS_LABELS[status]) {
+    return NEW_SITE_STATUS_LABELS[status];
+  }
   return STATUS_LABELS[status] ?? status;
 }
 
-/** Rounded 0-100 progress percentage through the 3-stage pipeline. */
-export function stagePercent(status: string): number {
-  const stage = stageOf(status);
+/** Rounded 0-100 progress percentage through the pipeline's stages. */
+export function stagePercent(status: string, kind?: ProjectKind | null): number {
+  const stage = stageOf(status, kind);
+  const order = stageOrderFor(kind);
   if (stage === 'ready') {
     return 100;
   }
   if (stage === 'awaiting_approval') {
     // Paused between "extracting" and "generating" -- show progress as
     // extracting-just-finished rather than resetting to 0%.
-    return Math.round(((STAGE_ORDER.indexOf('extracting') + 1) / STAGE_ORDER.length) * 100);
+    return Math.round(((order.indexOf('extracting') + 1) / order.length) * 100);
   }
-  const idx = STAGE_ORDER.indexOf(stage);
-  return idx < 0 ? 0 : Math.round(((idx + 1) / STAGE_ORDER.length) * 100);
+  const idx = order.indexOf(stage);
+  return idx < 0 ? 0 : Math.round(((idx + 1) / order.length) * 100);
 }
 
 /** Admin-set display labels from the `tiers` table, keyed by tier key --

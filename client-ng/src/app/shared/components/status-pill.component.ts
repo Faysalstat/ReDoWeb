@@ -2,6 +2,7 @@ import { Component, computed, input } from '@angular/core';
 import { Loader2, LucideAngularModule } from 'lucide-angular';
 
 import { statusLabel } from '../../core/project-status';
+import { ProjectKind } from '../../core/redowebs-api.models';
 import { BUSY_STATUSES, STATUS_PILL } from '../design/accents';
 
 /** Blueprint §7.6 status pill for a raw backend Project.status. */
@@ -20,8 +21,10 @@ import { BUSY_STATUSES, STATUS_PILL } from '../design/accents';
 })
 export class StatusPillComponent {
   readonly status = input.required<string>();
+  /** Phase 2: 'new' relabels the brief stage; absent = redesign labels. */
+  readonly kind = input<ProjectKind | null | undefined>(undefined);
   protected readonly Loader2 = Loader2;
   protected readonly colors = computed(() => STATUS_PILL[this.status()] ?? STATUS_PILL['pending']);
   protected readonly busy = computed(() => BUSY_STATUSES.has(this.status()));
-  protected readonly label = computed(() => statusLabel(this.status()));
+  protected readonly label = computed(() => statusLabel(this.status(), this.kind()));
 }

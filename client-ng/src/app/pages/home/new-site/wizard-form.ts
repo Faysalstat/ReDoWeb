@@ -5,6 +5,7 @@ import {
   SiteGoal,
   StyleCardKey,
 } from '../../../core/redowebs-api.models';
+import { NEW_SITE_MIRROR_PREFIX } from '../../../core/new-site-mirror';
 
 /** The "Design a new website" wizard's form state, its per-step validation
  * and the server payload each step saves. Limits mirror backend
@@ -399,7 +400,7 @@ export function validateImageStep(state: BrandImageState): StepErrors {
 // timestamp to compare, so a newer save from another device is only beaten
 // by unsaved local edits. Storage can be blocked: every access is wrapped.
 
-const MIRROR_PREFIX = 'redowebs_new_site_draft:';
+const MIRROR_PREFIX = NEW_SITE_MIRROR_PREFIX;
 
 interface MirrorEntry {
   form: WizardForm;
@@ -443,7 +444,8 @@ export function mirrorForm(draftId: string, form: WizardForm, unsaved: boolean):
   writeMirror(draftId, { form, editedAt: now, syncedAt });
 }
 
-/** For the submit (T6.5): drop the mirror once the draft is submitted. */
+/** Drops the mirror once the draft is submitted. Sign-out drops every
+ * entry (core/new-site-mirror.ts). */
 export function clearMirror(draftId: string): void {
   try {
     localStorage.removeItem(MIRROR_PREFIX + draftId);

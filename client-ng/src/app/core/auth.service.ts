@@ -3,6 +3,7 @@ import { Injectable, computed, signal } from '@angular/core';
 import { Observable, tap } from 'rxjs';
 
 import { API_BASE_URL } from './api-config';
+import { clearAllNewSiteMirrors } from './new-site-mirror';
 import { UserOut } from './redowebs-api.models';
 
 const TOKEN_STORAGE_KEY = 'redowebs_token';
@@ -44,12 +45,14 @@ export class AuthService {
   }
 
   /** No backend call -- there's no server-side session to revoke with a
-   * single long-lived JWT, so logout just clears local state. */
+   * single long-lived JWT, so logout just clears local state, including the
+   * new-site wizard's localStorage mirror (it holds contact details). */
   logout(): void {
     this._token.set(null);
     this.currentUser.set(null);
     sessionStorage.removeItem(TOKEN_STORAGE_KEY);
     sessionStorage.removeItem(USER_STORAGE_KEY);
+    clearAllNewSiteMirrors();
   }
 
   private restoreUser(): UserOut | null {

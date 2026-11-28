@@ -30,10 +30,10 @@ import { Subscription, switchMap, takeWhile, timer } from 'rxjs';
 
 import { PreviewService } from '../../core/preview.service';
 import {
-  STAGE_ORDER,
   Stage,
   TERMINAL_STATUSES,
   stageOf,
+  stageOrderFor,
   statusLabel,
   tierLabel,
 } from '../../core/project-status';
@@ -85,6 +85,17 @@ const SUBSTEPS: Partial<Record<Stage, string[]>> = {
     'Polishing typography and spacing…',
     'Double-checking accessibility…',
   ],
+};
+
+/** kind === 'new': there's no crawl, the brief stage reads the wizard answers. */
+const NEW_SITE_SUBSTEPS: Partial<Record<Stage, string[]>> = {
+  extracting: [
+    'Reading your answers…',
+    'Planning your pages and sections…',
+    'Matching your style and colours…',
+    'Writing your site blueprint…',
+  ],
+  generating: SUBSTEPS.generating,
 };
 
 /** /projects/:id: live status for a single project, reached either right
@@ -145,6 +156,68 @@ export default class ProjectPage implements OnInit, OnDestroy {
     { key: 'extracting', label: 'Extracting', desc: 'Identifying your logo, colors, fonts, and tone', icon: FileSearch },
     { key: 'generating', label: 'Generating', desc: 'Writing HTML, CSS, and JS for your site', icon: Wand2 },
   ];
+
+  /** Phase 2: a site built from a wizard brief (no crawl). Everything gated
+   * on this leaves a redesign's page exactly as it was. */
+  isNewSite(): boolean {
+    return this.status()?.kind === 'new';
+  }
+
+  /** Progress rows: the redesign's three stages, or for a new site
+   * "Understanding your brief -> Generating [tiers] -> Done" (PRD-phase2 §4.1). */
+  progressStages(): { key: Stage; label: string; desc: string; icon: typeof Globe }[] {
+    if (!this.isNewSite()) {
+      return this.stages;
+    }
+    const s = this.status();
+    const tiers = Array.from(
+      new Set([
+        ...(s?.generations ?? []).map((gen) => gen.tier),
+        ...(s?.current_tiers ?? []),
+        ...(s?.tier_failures ?? []).map((failure) => failure.tier),
+      ]),
+    );
+    return [
+      { key: 'extracting', label: 'Understanding your brief', desc: 'Turning your answers into a site plan', icon: FileSearch },
+      {
+        key: 'generating',
+        label: tiers.length ? `Generating ${tiers.map(tierLabel).join(', ')}` : 'Generating',
+        desc: 'Writing HTML, CSS, and JS for your site',
+        icon: Wand2,
+      },
+      { key: 'ready', label: 'Done', desc: 'Preview your designs and pick one', icon: CheckCircle },
+    ];
+  }
+
+  /** Name to show where a redesign shows its URL. A new site's source_url
+   * is the backend's display value ("Bloom Bakery (new site)", or the chosen
+   * domain), so the blueprint's site name comes first. */
+  siteLabel(): string {
+    const s = this.status();
+    if (!s) {
+      return '';
+    }
+    return s.kind === 'new' ? s.blueprint?.site_name || s.source_url : s.source_url;
+  }
+
+  /** First sentence of the "What's happening" bubble. */
+  workingNote(): string {
+    return this.isNewSite()
+      ? "We're building your site from the answers you gave in the wizard."
+      : "We never touch your live site during this — we're only reading it to build the replacement.";
+  }
+
+  /** "What changed" list; a new site wasn't rebuilt from anything. */
+  changeLines(): string[] {
+    if (!this.isNewSite()) {
+      return this.changeList;
+    }
+    return ['Built with a responsive layout for desktop and mobile', ...this.changeList.slice(1)];
+  }
+
+  private stageOrder(): Stage[] {
+    return stageOrderFor(this.status()?.kind);
+  }
   /** Per-tier Buy state -- 'buying' while POST /purchase is in flight,
    * 'needs-credits' after a 402 (drives the top-up prompt). */
   readonly buyStatus = signal<Record<string, BuyState>>({});
@@ -272,16 +345,17 @@ export default class ProjectPage implements OnInit, OnDestroy {
   }
 
   get isBusy(): boolean {
-    return STAGE_ORDER.includes(this.stage());
+    return this.stageOrder().includes(this.stage());
   }
 
   get progressPercent(): number {
     const stage = this.stage();
-    const idx = STAGE_ORDER.indexOf(stage);
+    const order = this.stageOrder();
+    const idx = order.indexOf(stage);
     if (idx < 0) {
       return 0;
     }
-    const stageWidth = 100 / STAGE_ORDER.length;
+    const stageWidth = 100 / order.length;
     const completedWidth = idx * stageWidth;
     // "Generating" now covers every enabled tier run sequentially (could be
     // 3x as long as a single tier), so fill that last band proportionally
@@ -303,11 +377,13 @@ export default class ProjectPage implements OnInit, OnDestroy {
   }
 
   statusLabelFor(stage: Stage): string {
-    const idx = STAGE_ORDER.indexOf(stage);
+    const order = this.stageOrder();
+    const kind = this.status()?.kind;
+    const idx = order.indexOf(stage);
     if (idx < 0) {
-      return statusLabel(this.status()?.status ?? '');
+      return statusLabel(this.status()?.status ?? '', kind);
     }
-    let label = `Step ${idx + 1} of ${STAGE_ORDER.length} — ${statusLabel(this.status()?.status ?? '')}`;
+    let label = `Step ${idx + 1} of ${order.length} — ${statusLabel(this.status()?.status ?? '', kind)}`;
     const s = this.status();
     if (stage === 'generating' && s && s.tiers_total > 1) {
       // Tiers now fan out and can run concurrently, so there's no single
@@ -345,7 +421,12 @@ export default class ProjectPage implements OnInit, OnDestroy {
   }
 
   stepStatus(step: Stage): StepStatus {
-    if (STAGE_ORDER.indexOf(step) < STAGE_ORDER.indexOf(this.stage())) {
+    // Only a new site's progress list has a "Done" row.
+    if (step === 'ready') {
+      return this.stage() === 'ready' ? 'done' : 'pending';
+    }
+    const order = this.stageOrder();
+    if (order.indexOf(step) < order.indexOf(this.stage())) {
       return 'done';
     }
     if (this.stage() === step) {
@@ -638,7 +719,7 @@ export default class ProjectPage implements OnInit, OnDestroy {
     let index = -1;
     this.substepSubscription = timer(0, SUBSTEP_INTERVAL_MS).subscribe(() => {
       const currentStage = this.stage();
-      const list = SUBSTEPS[currentStage] ?? [];
+      const list = (this.isNewSite() ? NEW_SITE_SUBSTEPS : SUBSTEPS)[currentStage] ?? [];
       if (list.length === 0) {
         this.subStatus.set('');
         return;
@@ -673,7 +754,7 @@ export default class ProjectPage implements OnInit, OnDestroy {
 
   private handleStatus(projectId: string, res: ProjectStatusResponse): void {
     this.status.set(res);
-    const stage = stageOf(res.status);
+    const stage = stageOf(res.status, res.kind);
 
     if (stage === 'error') {
       this.errorMessage.set(res.rejection_reason || 'Something went wrong. Please try again.');
