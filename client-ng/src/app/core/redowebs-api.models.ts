@@ -129,6 +129,9 @@ export interface ProjectStatusResponse {
   status: string;
   rejection_reason?: string | null;
   source_url: string;
+  /** Phase 2: 'new' = built from a wizard brief. Optional, so responses
+   * from before Phase 2 still type-check (absent means 'redesign'). */
+  kind?: ProjectKind;
   blueprint?: ProjectBlueprintSummary | null;
   /** One entry per tier that has finished generating so far -- populated
    * progressively, not only once the whole project is "ready". */
@@ -168,6 +171,10 @@ export interface ProjectTierActions {
   /** Live progress of the latest SEO run (user-facing slice; the full log
    * incl. debug entries is admin-only). */
   seo_progress?: JobProgress | null;
+  /** Phase 2 R2: "Generate logo & hero" is offered on this purchased tier. */
+  brand_images_available?: boolean;
+  /** Phase 2 R2: the newest image run's status. */
+  brand_images_status?: TierActionStatus;
 }
 
 export interface JobProgressStep {
@@ -201,6 +208,8 @@ export interface JobProgress {
 export interface ProjectListItem {
   project_id: string;
   source_url: string;
+  /** Phase 2: optional, absent means 'redesign'. */
+  kind?: ProjectKind;
   status: string;
   created_at: string;
   tier?: string | null;
@@ -308,4 +317,154 @@ export interface PublicTier {
 
 export interface PublicTierListResponse {
   items: PublicTier[];
+}
+
+// --- Phase 2: project kind ---
+
+/** 'redesign' = crawled from a live site, 'new' = built from a wizard brief. */
+export type ProjectKind = 'redesign' | 'new';
+
+// --- Phase 2: "Design a new website" drafts (backend schemas/draft.py) ---
+
+export type DraftKind = 'new' | 'redesign_assets';
+export type DraftImageRole = 'logo' | 'hero';
+export type StyleCardKey = 'modern' | 'minimal' | 'bold' | 'elegant' | 'playful';
+export type SiteGoal = 'book' | 'call' | 'buy' | 'visit' | 'contact';
+export type DraftPageKey =
+  | 'home'
+  | 'about'
+  | 'services'
+  | 'contact'
+  | 'faq'
+  | 'gallery'
+  | 'pricing'
+  | 'team'
+  | 'testimonials';
+
+export interface DraftServiceItem {
+  title: string;
+  description?: string | null;
+}
+
+export interface DraftContactInfo {
+  phone?: string | null;
+  email?: string | null;
+  address?: string | null;
+  hours?: string | null;
+  social_links?: string[] | null;
+}
+
+/** The wizard brief (backend NewSiteAnswers). Every field is optional while
+ * drafting; unknown keys are rejected by the backend. */
+export interface NewSiteAnswers {
+  business_name?: string | null;
+  industry?: string | null;
+  description?: string | null;
+  audience?: string | null;
+  goal?: SiteGoal | null;
+  cta_text?: string | null;
+  services?: DraftServiceItem[] | null;
+  pages?: DraftPageKey[] | null;
+  custom_page?: string | null;
+  style_card?: StyleCardKey | null;
+  colors?: string[] | null;
+  style_notes?: string | null;
+  contact?: DraftContactInfo | null;
+  contact_later?: boolean | null;
+  domain?: string | null;
+}
+
+export interface DraftBatchSummary {
+  batch_id: string;
+  role: string;
+  status: string;
+  is_free: boolean;
+  charged_credits: number;
+  passed_count: number;
+  created_at?: string | null;
+}
+
+export interface DraftResponse {
+  draft_id: string;
+  kind: DraftKind;
+  /** NewSiteAnswers for kind 'new'. */
+  answers: NewSiteAnswers;
+  selected_logo?: string | null;
+  selected_hero?: string | null;
+  /** candidate_id of the selection, for getDraftImageBlob(). */
+  selected_logo_id?: string | null;
+  selected_hero_id?: string | null;
+  batches: DraftBatchSummary[];
+  expires_at: string;
+  submitted_project_id?: string | null;
+  missing_fields: string[];
+}
+
+export interface IndustryItem {
+  key: string;
+  label: string;
+  category: string;
+}
+
+export interface IndustriesResponse {
+  industries: IndustryItem[];
+}
+
+// --- Phase 2 R2: post-purchase "Generate logo & hero" (schemas/brand_images.py) ---
+
+export type BrandImageRole = 'logo' | 'hero';
+
+export interface BrandImageCandidate {
+  candidate_id: string;
+  batch_id: string;
+  role: string;
+  passed: boolean;
+  qc?: Record<string, unknown> | null;
+  /** Owner-only API path (needs the bearer token): fetch it with
+   * getBrandImageBlob() and show an object URL, not a plain <img src>. */
+  image_url?: string | null;
+}
+
+export interface BrandImageRun {
+  run_number: number;
+  status: TierActionStatus;
+  /** role -> that role's batch status (queued | running | succeeded | failed | refused). */
+  roles: Record<string, string>;
+  included: boolean;
+  quoted_credits?: number | null;
+  charged_credits: number;
+  created_at?: string | null;
+  finished_at?: string | null;
+  candidates: BrandImageCandidate[];
+}
+
+export interface BrandImageSelectionState {
+  role: string;
+  /** null = Original (also before the first switch). */
+  candidate_id?: string | null;
+  batch_id?: string | null;
+  version: number;
+  applied_at?: string | null;
+  /** Per output dir (preview / full / seo): applied | not_used | original. */
+  dirs: Record<string, string>;
+}
+
+export interface BrandImagesResponse {
+  project_id: string;
+  tier: string;
+  status: TierActionStatus;
+  run_active: boolean;
+  next_run_credits: number;
+  next_run_included: boolean;
+  /** Preview cache-busting token (?v=); grows on every switch of the tier. */
+  v: number;
+  selections: BrandImageSelectionState[];
+  /** Newest first. */
+  runs: BrandImageRun[];
+}
+
+/** POST .../brand-images (start a run). Backend route lands in T3.12. */
+export interface BrandImageRunStartResponse {
+  run_number: number;
+  quoted_credits: number;
 }

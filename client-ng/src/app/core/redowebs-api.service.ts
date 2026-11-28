@@ -6,13 +6,21 @@ import { API_BASE_URL } from './api-config';
 import {
   BillingConfigResponse,
   BlueprintResponse,
+  BrandImageRole,
+  BrandImageRunStartResponse,
+  BrandImagesResponse,
   CaptureResponse,
   CreateOrderResponse,
   CreditPackListResponse,
   CrawlResponse,
   ActionStartResponse,
+  DraftImageRole,
+  DraftKind,
+  DraftResponse,
   GenerationApprovalResponse,
   GenerationResponse,
+  IndustriesResponse,
+  NewSiteAnswers,
   ProjectListItem,
   ProjectStatusResponse,
   ProjectSubmitResponse,
@@ -185,5 +193,109 @@ export class RedoWebsApiService {
 
   listPurchases(): Observable<PurchaseHistoryResponse> {
     return this.http.get<PurchaseHistoryResponse>(`${API_BASE_URL}/api/v1/billing/purchases`);
+  }
+
+  // --- Phase 2: "Design a new website" wizard drafts ---
+
+  /** Returns the user's open draft of this kind, or creates one. An expired
+   * draft is reset (its answers start empty again). */
+  createOrResumeDraft(kind: DraftKind): Observable<DraftResponse> {
+    return this.http.post<DraftResponse>(`${API_BASE_URL}/api/v1/drafts`, { kind });
+  }
+
+  /** 404 for another user's draft, 410 once expired (call
+   * createOrResumeDraft() again). */
+  getDraft(draftId: string): Observable<DraftResponse> {
+    return this.http.get<DraftResponse>(`${API_BASE_URL}/api/v1/drafts/${encodeURIComponent(draftId)}`);
+  }
+
+  /** Autosave: merges the given answers into the draft (only the keys sent
+   * are validated; 422 with field errors). 409 once submitted. */
+  saveDraftStep(draftId: string, answers: NewSiteAnswers): Observable<DraftResponse> {
+    return this.http.patch<DraftResponse>(`${API_BASE_URL}/api/v1/drafts/${encodeURIComponent(draftId)}`, {
+      answers,
+    });
+  }
+
+  /** The industry list for the wizard's basics step (login required). */
+  getIndustries(): Observable<IndustriesResponse> {
+    return this.http.get<IndustriesResponse>(`${API_BASE_URL}/api/v1/drafts/industries`);
+  }
+
+  /** Selects an image of this draft by candidate id (`upload-{role}` goes
+   * back to the user's own upload). */
+  selectDraftImage(draftId: string, role: DraftImageRole, candidateId: string): Observable<DraftResponse> {
+    return this.http.post<DraftResponse>(`${API_BASE_URL}/api/v1/drafts/${encodeURIComponent(draftId)}/select`, {
+      role,
+      candidate_id: candidateId,
+    });
+  }
+
+  /** Uploads a logo or hero (multipart: role, file) and selects it. PNG,
+   * JPEG or WEBP only, same size limit as the brand-assets pop-up. */
+  uploadDraftImage(draftId: string, role: DraftImageRole, file: File): Observable<DraftResponse> {
+    const body = new FormData();
+    body.append('role', role);
+    body.append('file', file, file.name);
+    return this.http.post<DraftResponse>(`${API_BASE_URL}/api/v1/drafts/${encodeURIComponent(draftId)}/upload`, body);
+  }
+
+  /** Owner-only draft image (needs the bearer token, so show it through an
+   * object URL rather than a plain <img src>). */
+  getDraftImageBlob(draftId: string, candidateId: string): Observable<Blob> {
+    return this.http.get(
+      `${API_BASE_URL}/api/v1/drafts/${encodeURIComponent(draftId)}/images/${encodeURIComponent(candidateId)}`,
+      { responseType: 'blob' }
+    );
+  }
+
+  /** Submits a finished wizard draft; returns a project id to poll like
+   * submitProject(). 422 while answers are missing or without ToS. */
+  submitNewSite(draftId: string, tosAccepted: boolean): Observable<ProjectSubmitResponse> {
+    return this.http.post<ProjectSubmitResponse>(`${API_BASE_URL}/api/v1/projects/new-site`, {
+      draft_id: draftId,
+      tos_accepted: tosAccepted,
+    });
+  }
+
+  // --- Phase 2 R2: post-purchase "Generate logo & hero" (purchased tier only) ---
+
+  /** Starts an image run on a purchased tier: the first run is included,
+   * later ones cost credits (402 when the balance is too low, 409 while a
+   * run is active). Backend route lands in T3.12. */
+  startBrandImageRun(projectId: string, tier: string): Observable<BrandImageRunStartResponse> {
+    return this.http.post<BrandImageRunStartResponse>(this.brandImagesUrl(projectId, tier), {});
+  }
+
+  /** Runs (newest first) with candidates, the current logo/hero selection,
+   * the next run's price and the preview's `v` token. */
+  getBrandImages(projectId: string, tier: string): Observable<BrandImagesResponse> {
+    return this.http.get<BrandImagesResponse>(this.brandImagesUrl(projectId, tier));
+  }
+
+  /** One candidate image (owner only, needs the bearer token) -- show it
+   * through an object URL. */
+  getBrandImageBlob(projectId: string, tier: string, candidateId: string): Observable<Blob> {
+    return this.http.get(`${this.brandImagesUrl(projectId, tier)}/${encodeURIComponent(candidateId)}`, {
+      responseType: 'blob',
+    });
+  }
+
+  /** Applies a candidate to the tier's pages, or goes back to Original with
+   * `null`. Free and repeatable; 409 while a build is still writing. */
+  selectBrandImage(
+    projectId: string,
+    tier: string,
+    role: BrandImageRole,
+    candidateId: string | null,
+  ): Observable<BrandImagesResponse> {
+    return this.http.post<BrandImagesResponse>(`${this.brandImagesUrl(projectId, tier)}/select`, {
+      role,
+      candidate_id: candidateId,
+    });
+  }
+
+  private brandImagesUrl(projectId: string, tier: string): string {
+    return `${API_BASE_URL}/api/v1/projects/${encodeURIComponent(projectId)}/tiers/${encodeURIComponent(tier)}/brand-images`;
   }
 }
