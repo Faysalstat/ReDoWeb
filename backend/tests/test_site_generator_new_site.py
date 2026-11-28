@@ -126,11 +126,11 @@ def test_new_site_constants_swap_the_redesign_images_sentence():
         assert new_site.endswith(site_generator.NEW_SITE_ADDENDUM)
 
 
-def test_new_site_addendum_covers_logo_symbol_dark_logo_and_placeholder_urls():
+def test_new_site_addendum_covers_anchors_dark_logo_and_placeholder_urls():
     addendum = site_generator.NEW_SITE_ADDENDUM
-    assert "symbol only" in addendum
-    assert "business name as HTML text" in addendum
-    assert "heading font" in addendum
+    # T4.9: the logo-symbol wording moved to the per-project slots block
+    # (only when a logo file exists); the addendum points at the anchors.
+    assert "data-rdw" in addendum and "Brand image slots" in addendum
     assert "images/brand-logo-dark." in addendum
     assert "example.invalid" in addendum
     assert "canonical" in addendum and "og:url" in addendum
@@ -175,7 +175,10 @@ def test_generate_site_selects_constraints_by_kind(tmp_path, monkeypatch, kind, 
     template = _template()
     with pytest.raises(_Stop):
         site_generator.generate_site(root, "pro", template_override=template.name, generation_model="test/model")
-    assert captured[0]["system"] == template.read_text(encoding="utf-8") + getattr(site_generator, expected_attr)
+    expected = template.read_text(encoding="utf-8") + getattr(site_generator, expected_attr)
+    if kind == "new":
+        expected += site_generator._new_site_slots_block(root)
+    assert captured[0]["system"] == expected
 
 
 @pytest.mark.parametrize(
@@ -192,7 +195,10 @@ def test_generate_full_site_selects_constraints_by_kind(tmp_path, monkeypatch, k
     template = _template()
     with pytest.raises(_Stop):
         site_generator.generate_full_site(root, "pro", template_override=template.name, generation_model="test/model")
-    assert captured[0]["system"] == template.read_text(encoding="utf-8") + getattr(site_generator, expected_attr)
+    expected = template.read_text(encoding="utf-8") + getattr(site_generator, expected_attr)
+    if kind == "new":
+        expected += site_generator._new_site_slots_block(root, full_site=True)
+    assert captured[0]["system"] == expected
 
 
 # --- dark-logo branch ---------------------------------------------------------

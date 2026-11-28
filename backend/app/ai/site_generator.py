@@ -74,7 +74,7 @@ _NEW_SITE_IMAGES_SENTENCE = (
 )
 
 NEW_SITE_ADDENDUM = """- This is a brand-new website for a business that has no existing site: the content below comes from the owner's brief, not from a crawl.
-- The logo image is a symbol only and contains no text. Always render the business name as HTML text right next to the logo, in the heading font -- never rely on the image to show the name, and never put the name into an image.
+- The logo, hero and section image slots are marked with data-rdw attributes, exactly as the "Brand image slots" lines at the end of these constraints describe. The owner's images are put into those elements later, so write each data-rdw value exactly as given, never rename or drop one, and never put data-rdw on any other element.
 - If the user message lists a dark-background logo (images/brand-logo-dark.*), use it on dark headers, footers and sections and use images/brand-logo.* on light ones, so the logo always contrasts with what is behind it.
 - Use only the provided image files listed in the user message -- no stock photos, placeholder services or invented image paths. Where no provided image fits, use a colour or CSS treatment instead.
 - The page URLs in the content below are internal page identifiers, not live addresses (the domain may be the placeholder example.invalid). Link between pages with relative links to each page's .html file, named after the URL path (e.g. .../about -> about.html; the home page is index.html). Never write example.invalid anywhere -- not in links, not in <link rel="canonical">, not in og:url or any other meta tag; leave canonical and og:url out rather than guessing an address.
@@ -94,6 +94,103 @@ def _new_site_variant(constraints: str) -> str:
 
 TECH_CONSTRAINTS_NEW_SITE = _new_site_variant(TECH_CONSTRAINTS)
 FULL_SITE_TECH_CONSTRAINTS_NEW_SITE = _new_site_variant(FULL_SITE_TECH_CONSTRAINTS)
+
+# --- data-rdw anchor contract (Phase 2 T4.9, read by brand_swap_service T3.9) --
+#
+# New-site pages (kind == "new") mark their brand image slots so a later swap
+# can find them with BeautifulSoup, without any AI call:
+#
+#   data-rdw="logo"       Every logo element, in the header and the footer.
+#                         - Uploaded logo file: the <img> itself (light and
+#                           dark-background variants alike). The business
+#                           name is separate HTML text next to it, outside
+#                           the anchor.
+#                         - No logo file (text wordmark): the <a> or <span>
+#                           that holds the wordmark text. It contains no <img>.
+#   data-rdw="hero"       Exactly one element, on the home page (index.html).
+#                         - Uploaded hero shown as an <img>: that <img>.
+#                         - Uploaded hero shown as a CSS background: the hero
+#                           <section> carrying that background.
+#                         - No hero file: the hero <section>, which has a
+#                           palette gradient/colour background and no image.
+#   data-rdw="section-N"  N = 1..NEW_SITE_SECTION_SLOTS, numbered in page
+#                         order, home page only, each value at most once: an
+#                         empty <div> styled as a palette colour block with a
+#                         CSS aspect-ratio. No text, <img> or background image
+#                         inside, so a swap inserts the <img> into it.
+#
+# Full-site pages keep the logo anchors (their header/footer are copied from
+# index.html by site_consistency.sync_site_chrome, which keeps attributes)
+# and never add hero or section anchors. Redesign projects never get any of
+# this: their prompts stay TECH_CONSTRAINTS / FULL_SITE_TECH_CONSTRAINTS.
+#
+# The slot count is a fixed cap here (site_generator stays DB-free), not
+# cost_settings_service's section_image_count.
+
+RDW_ATTR = "data-rdw"
+RDW_LOGO = "logo"
+RDW_HERO = "hero"
+NEW_SITE_SECTION_SLOTS = 3
+
+
+def rdw_section_anchor(number: int) -> str:
+    """The data-rdw value of section slot `number` (1-based)."""
+    return f"section-{number}"
+
+
+_SLOTS_INTRO = (
+    "\nBrand image slots for this site (each data-rdw value below is a fixed anchor; "
+    'logo may appear on several elements, hero and each section-N on exactly one):\n'
+)
+_LOGO_FILE_LINE = (
+    '- Logo, data-rdw="logo": the logo image is a symbol only and contains no text. Put data-rdw="logo" '
+    "on every logo <img> (header and footer, and the dark-background logo too). Always render the business "
+    "name as HTML text right next to the logo, in the heading font, outside the <img> -- never rely on the "
+    "image to show the name, and never put the name into an image.\n"
+)
+_LOGO_WORDMARK_LINE = (
+    '- Logo, data-rdw="logo": there is no logo image. Render a text wordmark instead: the business name in '
+    "the heading font, styled with the palette colours (weight, letter-spacing, colour) -- no <img>, no icon "
+    "image and no drawn SVG standing in for a logo. The <a> or <span> that holds the wordmark text carries "
+    'data-rdw="logo", in the header and in the footer.\n'
+)
+_HERO_FILE_LINE = (
+    '- Hero, data-rdw="hero": use the uploaded hero image named in the user message. If you show it as an '
+    '<img>, put data-rdw="hero" on that <img>; if you show it as a CSS background, put data-rdw="hero" on '
+    "the hero <section> that carries the background. Only the home page's main hero has it.\n"
+)
+_HERO_GRADIENT_LINE = (
+    '- Hero, data-rdw="hero": there is no hero image. Give the home page\'s hero <section> a gradient or '
+    "colour-block background built from the palette (the primary, secondary and accent colours in the "
+    "frontmatter), with text that contrasts with it, and put data-rdw=\"hero\" on that <section>. No <img> "
+    "or background image in the hero.\n"
+)
+_SECTION_SLOTS_LINE = (
+    f"- Section images, data-rdw=\"section-1\" to \"section-{NEW_SITE_SECTION_SLOTS}\": in the about and "
+    f"services/features sections of the home page, add 2 or 3 image slots in total (never more than "
+    f"{NEW_SITE_SECTION_SLOTS}). Each is an empty <div> styled as a designed block: a CSS aspect-ratio "
+    "(e.g. 4 / 3), a palette colour or gradient background and rounded corners, with no text, <img>, "
+    "background image or external URL inside -- no stock photos and no placeholder image services. Number "
+    'them in page order: data-rdw="section-1", data-rdw="section-2", data-rdw="section-3".\n'
+)
+_FULL_SITE_NO_NEW_SLOTS_LINE = (
+    '- data-rdw="hero" and data-rdw="section-N" belong to index.html only: never add them on the pages you '
+    "build. Keep the copied header and footer's data-rdw=\"logo\" exactly as it is in index.html.\n"
+)
+
+
+def _new_site_slots_block(project_root: Path, full_site: bool = False) -> str:
+    """The per-project "Brand image slots" lines appended to the new-site
+    constraints: wordmark wording only when there's no logo file, gradient
+    hero wording only when there's no hero file (see the data-rdw contract
+    above). New sites only; redesign prompts never call this."""
+    lines = [_LOGO_FILE_LINE if brand_assets_service.find(project_root, "logo") else _LOGO_WORDMARK_LINE]
+    if full_site:
+        lines.append(_FULL_SITE_NO_NEW_SLOTS_LINE)
+    else:
+        lines.append(_HERO_FILE_LINE if brand_assets_service.find(project_root, "hero") else _HERO_GRADIENT_LINE)
+        lines.append(_SECTION_SLOTS_LINE)
+    return _SLOTS_INTRO + "".join(lines)
 
 
 def _is_new_site(metadata: dict) -> bool:
@@ -235,7 +332,10 @@ def generate_site(
         )
 
     template_path = _select_template(template_override, candidate_templates)
-    constraints = TECH_CONSTRAINTS_NEW_SITE if _is_new_site(metadata) else TECH_CONSTRAINTS
+    if _is_new_site(metadata):
+        constraints = TECH_CONSTRAINTS_NEW_SITE + _new_site_slots_block(project_root)
+    else:
+        constraints = TECH_CONSTRAINTS
     system_prompt = template_path.read_text(encoding="utf-8") + constraints
     strategy_used = template_path.name
 
@@ -446,7 +546,10 @@ def generate_full_site(
     )
 
     template_path = _select_template(template_override)
-    constraints = FULL_SITE_TECH_CONSTRAINTS_NEW_SITE if _is_new_site(metadata) else FULL_SITE_TECH_CONSTRAINTS
+    if _is_new_site(metadata):
+        constraints = FULL_SITE_TECH_CONSTRAINTS_NEW_SITE + _new_site_slots_block(project_root, full_site=True)
+    else:
+        constraints = FULL_SITE_TECH_CONSTRAINTS
     system_prompt = template_path.read_text(encoding="utf-8") + constraints
     strategy_used = template_path.name
 
