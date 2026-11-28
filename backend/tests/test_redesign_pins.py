@@ -1180,3 +1180,164 @@ def test_finalize_seo_keeps_claims_the_site_made(tmp_path):
         "index.html: $.telephone (not in the source site's contact details)",
         "index.html: $.department[0].email (not in the source site's contact details)",
     ]
+
+
+# --- 10. generate_full_site_task review + build calls (protects T4.10) --------
+
+
+class _FullSiteQuery:
+    def __init__(self, session, target):
+        self.session = session
+        self.target = getattr(target, "__name__", None) or str(target)
+
+    def filter(self, *args):
+        return self
+
+    def order_by(self, *args):
+        return self
+
+    def one_or_none(self):
+        return self.session.blueprint_row
+
+    def first(self):
+        self.session.events.append(("first", self.target))
+        if self.target == "GenerationJob":
+            return self.session.preview_job
+        if self.target == "TokenUsageLog.model_name":
+            return ("gen/model-y",)
+        return None
+
+    def update(self, values):
+        return 0
+
+    def count(self):
+        return 1
+
+
+class _FullSiteSession:
+    def __init__(self, project, job, preview_job, blueprint_row):
+        self.project, self.job, self.preview_job, self.blueprint_row = project, job, preview_job, blueprint_row
+        self.events: list = []
+        self.added: list = []
+
+    def get(self, model, key):
+        self.events.append(("get", model.__name__))
+        return {"Project": self.project, "GenerationJob": self.job}.get(model.__name__)
+
+    def query(self, target):
+        return _FullSiteQuery(self, target)
+
+    def add(self, obj):
+        self.added.append(obj)
+
+    def flush(self):
+        pass
+
+    def commit(self):
+        self.events.append(("commit",))
+
+    def close(self):
+        self.events.append(("close",))
+
+
+def _three_page_scraped() -> BlueprintDocument:
+    scraped = _review_scraped()
+    scraped.pages.append(
+        PageBlueprint(page_url="https://acme.example.com/contact", sections=PageSections(hero=HeroSection(headline="Hi")))
+    )
+    return scraped
+
+
+@pytest.fixture
+def full_site_task_env(monkeypatch, tmp_path):
+    """generate_full_site_task with a recording fake session (Project and
+    GenerationJob are Postgres-only), a fake review_blueprint and a fake
+    generate_full_site. No AI call, no DB."""
+    from app.workers import tasks_full_site
+
+    monkeypatch.setenv("REDOWEBS_STORAGE_ROOT", str(tmp_path))
+    tasks_full_site.get_settings.cache_clear()
+    project_root = tmp_path / "projects" / TASK_PROJECT_ID
+    (project_root / "blueprint").mkdir(parents=True)
+    scraped = _three_page_scraped()
+    home_only = scraped.model_copy(deep=True)
+    home_only.pages = home_only.pages[:1]
+    (project_root / "blueprint" / "scraped.json").write_text(json.dumps(scraped.model_dump(mode="json")), encoding="utf-8")
+    (project_root / "blueprint" / "blueprint.json").write_text(
+        json.dumps(home_only.model_dump(mode="json")), encoding="utf-8"
+    )
+    project = types.SimpleNamespace(
+        id=uuid.UUID(TASK_PROJECT_ID), user_id=TASK_USER_ID, kind="redesign", brand_draft_id=None
+    )
+    job = types.SimpleNamespace(id=uuid.uuid4(), overall_status="running", failure_reason=None, finished_at=None)
+    preview_job = types.SimpleNamespace(id=uuid.uuid4(), output=types.SimpleNamespace(template_used="tpl_prompt.txt"))
+    blueprint_row = types.SimpleNamespace(
+        scraped_json_storage_path="blueprint/scraped.json",
+        blueprint_json_storage_path="blueprint/blueprint.json",
+        design_md_storage_path="blueprint/design.md",
+    )
+    session = _FullSiteSession(project, job, preview_job, blueprint_row)
+    monkeypatch.setattr(tasks_full_site, "SessionLocal", lambda: session)
+    monkeypatch.setattr(tasks_full_site.model_config_service, "get_vision_model", lambda db: "vision/model-x")
+    monkeypatch.setattr(tasks_full_site.token_usage_service, "record_usage", lambda db, **kw: None)
+    reviews: list = []
+    builds: list = []
+
+    def fake_review(*args, **kwargs):
+        reviews.append((args, kwargs))
+        reviewed = args[1].model_copy(deep=True)
+        reviewed.pages = [reviewed.pages[i] for i in kwargs["page_indices"]]
+        return reviewed, {"prompt_tokens": 7, "completion_tokens": 3}
+
+    def fake_build(*args, **kwargs):
+        builds.append((args, kwargs))
+        return {
+            "postprocess": {
+                "contrast_warnings": [],
+                "alt_text_added": 0,
+                "og_tags_added": 0,
+                "reveal_visibility_fixes": 0,
+                "sitemap_written": True,
+            },
+            "template_used": "tpl_prompt.txt",
+            "output_dir": "generated/pro/full",
+            "summary": "ok",
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+            "iterations": 1,
+            "model": "gen/model-y",
+        }
+
+    monkeypatch.setattr(tasks_full_site, "review_blueprint", fake_review)
+    monkeypatch.setattr(tasks_full_site, "generate_full_site", fake_build)
+    yield types.SimpleNamespace(
+        task=tasks_full_site,
+        session=session,
+        project=project,
+        job=job,
+        root=project_root,
+        scraped=scraped,
+        reviews=reviews,
+        builds=builds,
+    )
+    tasks_full_site.get_settings.cache_clear()
+
+
+def test_generate_full_site_task_redesign_review_and_build_calls_pinned(full_site_task_env):
+    """T4.10 adds from-brief kwargs for kind == "new" only: a redesign's
+    full-site run must call review_blueprint with exactly these arguments
+    (no source_kind / brief_text at all), never look up a wizard draft, and
+    build with the preview's template and model."""
+    env = full_site_task_env
+    env.task.generate_full_site_task(TASK_PROJECT_ID, "pro", str(env.job.id))
+
+    assert env.reviews == [
+        ((env.root, env.scraped), {"model": "vision/model-x", "page_indices": [1, 2], "include_meta": False})
+    ]
+    assert env.builds == [
+        ((env.root, "pro"), {"template_override": "tpl_prompt.txt", "generation_model": "gen/model-y"})
+    ]
+    assert ("get", "ProjectDraft") not in env.session.events
+    assert ("first", "ProjectDraft") not in env.session.events
+    assert env.job.overall_status == "succeeded"
+    written = json.loads((env.root / "blueprint" / "blueprint.json").read_text(encoding="utf-8"))
+    assert [page["page_url"] for page in written["pages"]] == [page.page_url for page in env.scraped.pages]

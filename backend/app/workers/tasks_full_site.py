@@ -1,19 +1,55 @@
 import json
+import logging
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
 from ..ai.blueprint_legacy_compat import render_design_md_compat
-from ..ai.blueprint_review import review_blueprint
+from ..ai.blueprint_review import SOURCE_KIND_NEW, review_blueprint
 from ..ai.blueprint_schema import BlueprintDocument
+from ..ai.brief_blueprint import build_brief_text
 from ..ai.errors import GenerationError
 from ..ai.site_generator import generate_full_site
 from ..config import get_settings
 from ..db.session import SessionLocal
 from ..models import Blueprint, GenerationJob, GenerationOutput, Project, TokenUsageLog
+from ..schemas.draft import NewSiteAnswers
 from ..services import model_config_service, token_usage_service
 from ..services.blueprint_service import build_blueprint_row
 from ..services.preview_service import build_preview_url_path
+from .tasks_brief import _load_draft
+
+logger = logging.getLogger(__name__)
+
+# The brief used when a new site's draft can't be read. review_blueprint
+# needs a non-empty brief for source_kind "new"; this one holds no claim
+# tokens, so enforce_faq_from_brief drops every claim-bearing FAQ answer
+# (the same result as an empty brief). Never falls back to the redesign
+# prompt.
+MISSING_BRIEF_TEXT = "No brief is available for this site. Add no facts."
+
+
+def _review_source_kwargs(db, project) -> dict:
+    """Extra review_blueprint kwargs for a new site's inner pages: the
+    from-brief Call B with the wizard answers (Phase 2 T4.10). A redesign
+    gets {} so its review call stays exactly as before."""
+    if project.kind != "new":
+        return {}
+    brief_text = ""
+    reason = "empty_brief"
+    try:
+        draft = _load_draft(db, project)
+        brief_text = build_brief_text(NewSiteAnswers.model_validate(draft.answers or {}))
+    except (LookupError, ValueError) as exc:
+        reason = type(exc).__name__
+    if not brief_text.strip():
+        logger.warning(
+            "no wizard brief for new-site project %s; reviewing inner pages with an empty brief",
+            project.id,
+            extra={"event": "full_site.brief_missing", "project_id": str(project.id), "reason": reason},
+        )
+        brief_text = MISSING_BRIEF_TEXT
+    return {"source_kind": SOURCE_KIND_NEW, "brief_text": brief_text}
 
 
 def _merge_full_blueprint(
@@ -99,6 +135,7 @@ def generate_full_site_task(project_id: str, tier: str, job_id: str) -> dict:
                     model=vision_model,
                     page_indices=remaining_indices,
                     include_meta=False,
+                    **_review_source_kwargs(db, project),
                 )
                 full_blueprint = _merge_full_blueprint(current_blueprint, remaining_reviewed)
 
