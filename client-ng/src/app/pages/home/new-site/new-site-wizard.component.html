@@ -1,0 +1,134 @@
+@if (!auth.isAuthenticated()) {
+  <!-- Signed out: same /login path the redesign form uses. -->
+  <div class="mt-4 p-4 rounded-xl border border-border/60 bg-card/40 flex flex-col sm:flex-row sm:items-center gap-3">
+    <p class="flex-1 text-sm text-muted-foreground">Sign in to start. Your answers are saved as you go, so you can finish later.</p>
+    <button uiButton type="button" class="h-11 px-6 rounded-xl" (click)="signIn()">
+      <lucide-icon [img]="icons.LogIn" class="w-4 h-4" /> Sign in to start
+    </button>
+  </div>
+} @else if (loading()) {
+  <p class="mt-4 flex items-center gap-2 text-sm text-muted-foreground" role="status">
+    <lucide-icon [img]="icons.Loader2" class="w-4 h-4 animate-spin" /> Opening your draft…
+  </p>
+} @else if (loadError() || !draftId()) {
+  <div class="mt-4 p-3 rounded-lg bg-destructive/10 text-destructive text-sm flex flex-wrap items-center gap-3" role="alert">
+    <lucide-icon [img]="icons.AlertTriangle" class="w-4 h-4" />
+    <span class="flex-1">{{ loadError() || "We couldn't open your draft." }}</span>
+    <button uiButton variant="outline" size="sm" type="button" (click)="load()">Try again</button>
+  </div>
+} @else {
+  @if (wallet.balance() !== null && wallet.balance()! < 1) {
+    <div class="mt-4 p-3 rounded-lg bg-yellow-500/10 border border-yellow-500/20 text-yellow-300 text-sm">
+      Creating your site uses 1 credit and you have none left. You can fill in the steps now and
+      <a routerLink="/pricing" class="underline font-semibold">buy credits</a> before you submit.
+    </div>
+  }
+
+  <!-- Progress -->
+  <div class="mt-5">
+    <div class="flex items-center justify-between text-xs text-muted-foreground mb-2">
+      <span>Step {{ stepIndex() + 1 }} of {{ steps.length }}</span>
+      <span>{{ step().title }}</span>
+    </div>
+    <div
+      class="h-2 rounded-full bg-muted overflow-hidden"
+      role="progressbar"
+      aria-label="Wizard progress"
+      aria-valuemin="1"
+      [attr.aria-valuemax]="steps.length"
+      [attr.aria-valuenow]="stepIndex() + 1"
+      [attr.aria-valuetext]="'Step ' + (stepIndex() + 1) + ' of ' + steps.length + ': ' + step().title"
+    >
+      <div class="h-full bg-primary transition-all duration-300" [style.width.%]="progress()"></div>
+    </div>
+  </div>
+  <p class="sr-only" aria-live="polite">{{ announcement() }}</p>
+
+  <form class="mt-6" novalidate (ngSubmit)="next()">
+    <h3 #stepHeading tabindex="-1" class="text-lg font-bold mb-4 outline-none">{{ step().title }}</h3>
+
+    <div #stepBody (input)="onEdited()" (change)="onEdited()" (click)="onEdited()">
+      @switch (step().id) {
+        @case ('basics') {
+          <app-new-site-basics-step [form]="form" [errors]="errors()" [industries]="industries()" />
+        }
+        @case ('services') {
+          <app-new-site-services-step [form]="form" [errors]="errors()" />
+        }
+        @case ('pages') {
+          <app-new-site-pages-step [form]="form" [errors]="errors()" />
+        }
+        @case ('style') {
+          <app-new-site-style-step [form]="form" [errors]="errors()" />
+        }
+        @case ('contact') {
+          <app-new-site-contact-step [form]="form" [errors]="errors()" />
+        }
+        <!-- Steps 6-7 (logo, hero) are T6.4: add their @case blocks here and set
+             `enabled: true` on them in WIZARD_STEPS (wizard-form.ts). -->
+        @case ('domain') {
+          <app-new-site-domain-step [form]="form" [errors]="errors()" />
+        }
+        @case ('review') {
+          @if (incompleteRequired().length) {
+            <div class="mb-4 p-3 rounded-lg bg-yellow-500/10 border border-yellow-500/20 text-yellow-300 text-sm" role="status">
+              Still needed:
+              @for (s of incompleteRequired(); track s.id; let last = $last) {
+                <button type="button" class="underline font-semibold" (click)="editStep(s.id)">{{ s.title }}</button>{{ last ? '' : ', ' }}
+              }
+            </div>
+          }
+          <app-new-site-review-step
+            [form]="form"
+            [errors]="errors()"
+            [industries]="industries()"
+            [(consent)]="consent"
+            (edit)="editStep($event)"
+          />
+        }
+      }
+    </div>
+
+    @if (saveError() || hasErrors()) {
+      <div class="mt-4 p-3 rounded-lg bg-destructive/10 text-destructive text-sm flex items-center gap-2" role="alert">
+        <lucide-icon [img]="icons.AlertTriangle" class="w-4 h-4 shrink-0" />
+        {{ saveError() || 'Please check the highlighted fields.' }}
+      </div>
+    }
+
+    <div class="mt-6 flex flex-col-reverse sm:flex-row sm:justify-between gap-2">
+      <button
+        uiButton
+        variant="outline"
+        type="button"
+        class="h-11 px-6 rounded-xl"
+        [disabled]="stepIndex() === 0 || saving()"
+        (click)="back()"
+      >
+        <lucide-icon [img]="icons.ArrowLeft" class="w-4 h-4" /> Back
+      </button>
+      @if (step().id === 'review') {
+        <!-- T6.5 enables this (submitAvailable) and implements submit(). -->
+        <button
+          uiButton
+          type="submit"
+          class="h-11 px-6 rounded-xl text-white bg-green-500 hover:bg-green-600"
+          [disabled]="!submitAvailable || !consent() || incompleteRequired().length > 0"
+        >
+          Create my website <lucide-icon [img]="icons.ArrowRight" class="w-4 h-4" />
+        </button>
+      } @else {
+        <button uiButton type="submit" class="h-11 px-6 rounded-xl" [disabled]="saving()">
+          @if (saving()) {
+            <lucide-icon [img]="icons.Loader2" class="w-4 h-4 animate-spin" /> Saving…
+          } @else {
+            Next <lucide-icon [img]="icons.ArrowRight" class="w-4 h-4" />
+          }
+        </button>
+      }
+    </div>
+    @if (step().id === 'review' && !submitAvailable) {
+      <p class="mt-3 text-xs text-muted-foreground sm:text-right">Submitting opens soon. Your answers are saved.</p>
+    }
+  </form>
+}

@@ -93,11 +93,11 @@
         }
       </form>
     } @else {
-      <!-- "Design a new": the wizard (T6.3) goes in the host below. -->
-      <div class="mb-8 p-6 rounded-2xl border-2 border-primary/40 bg-primary/5 backdrop-blur-sm text-left">
+      <!-- "Design a new": the guided wizard (pages/home/new-site/). -->
+      <div class="mb-8 p-4 sm:p-6 rounded-2xl border-2 border-primary/40 bg-primary/5 backdrop-blur-sm text-left">
         <h2 class="text-xl font-bold mb-2">Design a new website</h2>
         <p class="text-sm text-muted-foreground">Tell us about your business and we'll design your first website.</p>
-        <ng-container #newSiteWizardHost />
+        <app-new-site-wizard />
       </div>
     }
 

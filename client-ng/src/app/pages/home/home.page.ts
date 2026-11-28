@@ -46,6 +46,7 @@ import {
   TESTIMONIALS,
   TRUST_BADGES,
 } from './home-content';
+import { NewSiteWizardComponent } from './new-site/new-site-wizard.component';
 
 /** Home-page toggle (Phase 2 FR-P2-1). "redesign" is the default. */
 export type HomeMode = 'new' | 'redesign';
@@ -71,6 +72,7 @@ export type HomeMode = 'new' | 'redesign';
     CreditPackGridComponent,
     FaqAccordionComponent,
     BrandAssetsDialogComponent,
+    NewSiteWizardComponent,
   ],
   templateUrl: './home.page.html',
 })
