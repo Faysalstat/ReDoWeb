@@ -13,57 +13,93 @@
       invented, and previews are free.
     </p>
 
-    <form
-      (ngSubmit)="submit()"
-      class="mb-8 p-6 rounded-2xl border-2 border-green-400 bg-green-500/5 backdrop-blur-sm glow-flash text-left"
+    <!-- Phase 2 (FR-P2-1): "Design a new | Redesign my website". Redesign is
+         the default; its form below is today's form, unchanged. -->
+    <div
+      class="mb-6 inline-flex w-full sm:w-auto gap-1 p-1 rounded-xl border border-border/40 bg-card/50"
+      role="group"
+      aria-label="What would you like to do?"
     >
-      <div class="flex flex-col sm:flex-row gap-3">
-        <div class="relative flex-1">
-          <lucide-icon [img]="icons.Globe" class="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-muted-foreground" />
-          <input
-            uiInput
-            type="url"
-            name="url"
-            required
-            aria-label="Your website URL"
-            [(ngModel)]="url"
-            [disabled]="isSubmitting()"
-            placeholder="https://yourbusiness.com"
-            class="pl-12 h-14 text-base md:text-base rounded-xl border-0 bg-transparent shadow-none text-foreground placeholder:text-muted-foreground"
-          />
-        </div>
-        <button
-          uiButton
-          type="submit"
-          size="lg"
-          [disabled]="!canSubmit"
-          class="h-14 px-8 rounded-xl text-base font-bold transition-colors whitespace-nowrap text-white"
-          [class]="hasUrl ? 'bg-green-500 hover:bg-green-600 active:bg-green-700' : 'bg-primary hover:bg-primary/90'"
-        >
-          @if (isSubmitting()) {
-            <lucide-icon [img]="icons.Loader2" class="w-5 h-5 animate-spin" /> Analyzing...
-          } @else {
-            Upgrade My Website <lucide-icon [img]="icons.ArrowRight" class="w-5 h-5" />
-          }
-        </button>
-      </div>
+      <button
+        type="button"
+        [attr.aria-pressed]="mode() === 'new'"
+        (click)="setMode('new')"
+        class="flex-1 sm:flex-none px-4 py-2 rounded-lg text-sm font-semibold transition-colors"
+        [class]="mode() === 'new' ? 'bg-primary/20 text-primary' : 'text-muted-foreground hover:text-foreground hover:bg-muted'"
+      >
+        Design a new
+      </button>
+      <button
+        type="button"
+        [attr.aria-pressed]="mode() === 'redesign'"
+        (click)="setMode('redesign')"
+        class="flex-1 sm:flex-none px-4 py-2 rounded-lg text-sm font-semibold transition-colors"
+        [class]="mode() === 'redesign' ? 'bg-primary/20 text-primary' : 'text-muted-foreground hover:text-foreground hover:bg-muted'"
+      >
+        Redesign my website
+      </button>
+    </div>
 
-      <label class="mt-4 flex items-start gap-3 text-sm text-muted-foreground cursor-pointer">
-        <input
-          type="checkbox"
-          name="tos"
-          [(ngModel)]="tosAccepted"
-          class="mt-1 h-4 w-4 shrink-0 rounded border-input accent-green-500"
-        />
-        <span>
-          I own this website, or am authorized to have it redesigned, and I agree to the
-          <a routerLink="/terms" class="text-primary hover:underline">Terms</a>.
-        </span>
-      </label>
-      @if (hasUrl && !tosAccepted) {
-        <p class="mt-2 text-xs text-yellow-400">Tick the box above to continue.</p>
-      }
-    </form>
+    @if (mode() === 'redesign') {
+      <form
+        (ngSubmit)="submit()"
+        class="mb-8 p-6 rounded-2xl border-2 border-green-400 bg-green-500/5 backdrop-blur-sm glow-flash text-left"
+      >
+        <div class="flex flex-col sm:flex-row gap-3">
+          <div class="relative flex-1">
+            <lucide-icon [img]="icons.Globe" class="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-muted-foreground" />
+            <input
+              uiInput
+              type="url"
+              name="url"
+              required
+              aria-label="Your website URL"
+              [(ngModel)]="url"
+              [disabled]="isSubmitting()"
+              placeholder="https://yourbusiness.com"
+              class="pl-12 h-14 text-base md:text-base rounded-xl border-0 bg-transparent shadow-none text-foreground placeholder:text-muted-foreground"
+            />
+          </div>
+          <button
+            uiButton
+            type="submit"
+            size="lg"
+            [disabled]="!canSubmit"
+            class="h-14 px-8 rounded-xl text-base font-bold transition-colors whitespace-nowrap text-white"
+            [class]="hasUrl ? 'bg-green-500 hover:bg-green-600 active:bg-green-700' : 'bg-primary hover:bg-primary/90'"
+          >
+            @if (isSubmitting()) {
+              <lucide-icon [img]="icons.Loader2" class="w-5 h-5 animate-spin" /> Analyzing...
+            } @else {
+              Upgrade My Website <lucide-icon [img]="icons.ArrowRight" class="w-5 h-5" />
+            }
+          </button>
+        </div>
+
+        <label class="mt-4 flex items-start gap-3 text-sm text-muted-foreground cursor-pointer">
+          <input
+            type="checkbox"
+            name="tos"
+            [(ngModel)]="tosAccepted"
+            class="mt-1 h-4 w-4 shrink-0 rounded border-input accent-green-500"
+          />
+          <span>
+            I own this website, or am authorized to have it redesigned, and I agree to the
+            <a routerLink="/terms" class="text-primary hover:underline">Terms</a>.
+          </span>
+        </label>
+        @if (hasUrl && !tosAccepted) {
+          <p class="mt-2 text-xs text-yellow-400">Tick the box above to continue.</p>
+        }
+      </form>
+    } @else {
+      <!-- "Design a new": the wizard (T6.3) goes in the host below. -->
+      <div class="mb-8 p-6 rounded-2xl border-2 border-primary/40 bg-primary/5 backdrop-blur-sm text-left">
+        <h2 class="text-xl font-bold mb-2">Design a new website</h2>
+        <p class="text-sm text-muted-foreground">Tell us about your business and we'll design your first website.</p>
+        <ng-container #newSiteWizardHost />
+      </div>
+    }
 
     <app-brand-assets-dialog
       [submitting]="isSubmitting()"
@@ -372,7 +408,7 @@
     <button
       uiButton
       type="button"
-      (click)="scrollToHero()"
+      (click)="setMode('redesign'); scrollToHero()"
       class="h-14 px-10 text-lg font-bold rounded-xl bg-green-500 hover:bg-green-600 active:bg-green-700 text-white"
     >
       Redesign My Website <lucide-icon [img]="icons.ArrowRight" class="w-5 h-5" />

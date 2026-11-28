@@ -2,7 +2,7 @@ import { NgTemplateOutlet } from '@angular/common';
 import { HttpErrorResponse } from '@angular/common/http';
 import { Component, signal, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { Router, RouterLink } from '@angular/router';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import {
   AlertTriangle,
   ArrowRight,
@@ -46,6 +46,9 @@ import {
   TESTIMONIALS,
   TRUST_BADGES,
 } from './home-content';
+
+/** Home-page toggle (Phase 2 FR-P2-1). "redesign" is the default. */
+export type HomeMode = 'new' | 'redesign';
 
 /** The public homepage: blueprint §8 sections around the real URL submit.
  * submit() sends a signed-out visitor to /login; otherwise it opens the
@@ -102,12 +105,23 @@ export default class HomePage {
   protected readonly trustBadges = TRUST_BADGES;
   protected readonly faqs = FAQS;
 
+  /** Which form the hero shows: `?mode=new|redesign`, else "redesign". */
+  readonly mode = signal<HomeMode>('redesign');
+
   constructor(
     private readonly api: RedoWebsApiService,
     private readonly auth: AuthService,
     private readonly router: Router,
     readonly wallet: WalletService,
-  ) {}
+    route: ActivatedRoute,
+  ) {
+    const fromUrl = route.snapshot.queryParamMap.get('mode');
+    this.mode.set(fromUrl === 'new' || fromUrl === 'redesign' ? fromUrl : 'redesign');
+  }
+
+  setMode(mode: HomeMode): void {
+    this.mode.set(mode);
+  }
 
   get hasUrl(): boolean {
     return this.url.trim().length > 0;

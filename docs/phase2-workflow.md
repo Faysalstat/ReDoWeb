@@ -138,8 +138,8 @@ Status values: `todo` · `in_progress` · `done` · `blocked (reason)` · `user_
 | ID | Task | Deps | Status | Done when |
 |---|---|---|---|---|
 | T6.1 | API service + models (drafts, brand-image runs/select, `submitNewSite`, optional `kind`) | T3.11, T4.7 | done | `ng build` passes |
-| T6.2 | Home toggle (redesign branch markup moved unchanged) | T6.1 | in_progress | `ng build`; redesign form identical |
-| T6.3 | Wizard shell + steps 1–5, 8, 9 (autosave + `localStorage` mirror) | T6.2 | todo | `ng build` |
+| T6.2 | Home toggle (redesign branch markup moved unchanged) | T6.1 | done | `ng build`; redesign form identical |
+| T6.3 | Wizard shell + steps 1–5, 8, 9 (autosave + `localStorage` mirror) | T6.2 | in_progress | `ng build` |
 | T6.4 | Wizard steps 6–7: Upload, or "Create with AI after I buy" (R2: no candidate picker in the wizard) | T6.3 | todo | `ng build` |
 | T6.5 | Submit + progress/history/project copy for `kind === 'new'` | T6.4 | todo | `ng build`; redesign rendering untouched |
 | T6.7 | Project page post-purchase **Generate logo & hero** panel: button with an Included/2-credit badge, polled progress, Logo/Hero thumbnail rows (Original + candidates), click to apply, iframe reload with `v`, Generate 3 more, the "may resemble" note | T6.1, T3.12 | todo | `ng build`; tiers without a purchase show nothing new. Candidate `image_url`s need the bearer token: fetch them as blobs (object URLs), not a plain `<img src>` |
@@ -216,3 +216,4 @@ R2 order without the trial: **T4.9 → T4.6 → T4.7 → T4.10** (then gate T4.8
 | 2026-11-29 | T3.11 | done (tester PASS, reviewer APPROVE, 1 round). Brand-images list/serve/select routes, `tier_actions` additive fields, `/preview` deny-list, ZIP `brand/` follows the applied logo | 1280 passed / 1 env-failure | see git log |
 | 2026-11-29 | T7.2 | done (tester PASS, reviewer APPROVE, 1 round). One copy line in the client-ng brand-assets pop-up | ng build ok | see git log |
 | 2026-11-29 | T6.1 | done (tester PASS, reviewer APPROVE, 1 round). Client API + models, additions only | ng build ok | see git log |
+| 2026-11-29 | T6.2 | done (tester PASS, reviewer APPROVE; round 2 by the lead's call: the mode isn't remembered, so Redesign stays the default; `?mode=new` deep link kept) | ng build ok | see git log |
