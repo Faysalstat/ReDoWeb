@@ -1,14 +1,16 @@
 import { Component, input, model, output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 
-import { IndustryItem } from '../../../core/redowebs-api.models';
+import { DraftImageRole, IndustryItem } from '../../../core/redowebs-api.models';
 import { styleCardLabel } from './style-cards';
-import { GOALS, PAGE_OPTIONS, StepErrors, StepId, WizardForm } from './wizard-form';
+import { BrandImageState, GOALS, PAGE_OPTIONS, StepErrors, StepId, WizardForm, emptyImageState } from './wizard-form';
 
 interface SummaryRow {
   step: StepId;
   label: string;
   value: string;
+  /** Logo/hero rows: thumbnail object URL of the upload. */
+  thumb?: string | null;
 }
 
 /** The exact "Design a new" consent text (PRD-phase2 FR-P2-44). */
@@ -26,7 +28,14 @@ export const NEW_SITE_CONSENT_TEXT =
         <div class="flex flex-col sm:flex-row sm:items-start gap-1 sm:gap-4 px-4 py-3">
           <dt class="sm:w-36 shrink-0 text-xs font-semibold uppercase tracking-wide text-muted-foreground pt-0.5">{{ row.label }}</dt>
           <dd class="flex-1 text-sm whitespace-pre-line break-words" [class.text-muted-foreground]="!row.value">
-            {{ row.value || 'Not given' }}
+            @if (row.thumb) {
+              <img
+                [src]="row.thumb"
+                [alt]="'Your uploaded ' + row.label.toLowerCase()"
+                class="inline-block align-middle mr-2 h-10 w-16 rounded border border-border/60 object-contain"
+                [class.bg-white]="row.step === 'logo'"
+              />
+            }{{ row.value || 'Not given' }}
           </dd>
           <button
             type="button"
@@ -61,6 +70,7 @@ export class ReviewStepComponent {
   readonly form = input.required<WizardForm>();
   readonly errors = input<StepErrors>({});
   readonly industries = input<IndustryItem[]>([]);
+  readonly images = input<Record<DraftImageRole, BrandImageState>>({ logo: emptyImageState(), hero: emptyImageState() });
   readonly consent = model(false);
   readonly edit = output<StepId>();
 
@@ -95,7 +105,16 @@ export class ReviewStepComponent {
         value: [f.style_card ? styleCardLabel(f.style_card) : '', f.colors.join(' '), f.style_notes.trim()].filter(Boolean).join('\n'),
       },
       { step: 'contact', label: 'Contact', value: contact },
+      this.imageRow('logo', 'Logo'),
+      this.imageRow('hero', 'Hero image'),
       { step: 'domain', label: 'Domain', value: f.domain.trim() },
     ];
+  }
+
+  private imageRow(role: DraftImageRole, label: string): SummaryRow {
+    const state = this.images()[role];
+    return state.selectedId
+      ? { step: role, label, value: 'Uploaded', thumb: state.thumbUrl }
+      : { step: role, label, value: 'Create with AI after I buy' };
   }
 }

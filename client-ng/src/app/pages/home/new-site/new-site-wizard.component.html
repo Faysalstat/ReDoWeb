@@ -64,8 +64,26 @@
         @case ('contact') {
           <app-new-site-contact-step [form]="form" [errors]="errors()" />
         }
-        <!-- Steps 6-7 (logo, hero) are T6.4: add their @case blocks here and set
-             `enabled: true` on them in WIZARD_STEPS (wizard-form.ts). -->
+        @case ('logo') {
+          <app-new-site-brand-image-step
+            role="logo"
+            [state]="images().logo"
+            [errors]="errors()"
+            [businessName]="form.business_name"
+            (choose)="chooseImage('logo', $event)"
+            (upload)="uploadImage('logo', $event)"
+          />
+        }
+        @case ('hero') {
+          <app-new-site-brand-image-step
+            role="hero"
+            [state]="images().hero"
+            [errors]="errors()"
+            [businessName]="form.business_name"
+            (choose)="chooseImage('hero', $event)"
+            (upload)="uploadImage('hero', $event)"
+          />
+        }
         @case ('domain') {
           <app-new-site-domain-step [form]="form" [errors]="errors()" />
         }
@@ -82,6 +100,7 @@
             [form]="form"
             [errors]="errors()"
             [industries]="industries()"
+            [images]="images()"
             [(consent)]="consent"
             (edit)="editStep($event)"
           />

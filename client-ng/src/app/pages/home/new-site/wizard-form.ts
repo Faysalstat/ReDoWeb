@@ -15,9 +15,7 @@ export type StepId = 'basics' | 'services' | 'pages' | 'style' | 'contact' | 'lo
 export interface WizardStep {
   id: StepId;
   title: string;
-  /** Steps 6-7 (logo, hero) are T6.4: it builds their components and sets
-   * `enabled: true`. Disabled steps are skipped by Back/Next and the
-   * progress bar. */
+  /** Disabled steps are skipped by Back/Next and the progress bar. */
   enabled: boolean;
 }
 
@@ -27,8 +25,8 @@ export const WIZARD_STEPS: readonly WizardStep[] = [
   { id: 'pages', title: 'Pages', enabled: true },
   { id: 'style', title: 'Style', enabled: true },
   { id: 'contact', title: 'Contact', enabled: true },
-  { id: 'logo', title: 'Logo', enabled: false },
-  { id: 'hero', title: 'Hero image', enabled: false },
+  { id: 'logo', title: 'Logo', enabled: true },
+  { id: 'hero', title: 'Hero image', enabled: true },
   { id: 'domain', title: 'Domain', enabled: true },
   { id: 'review', title: 'Review', enabled: true },
 ];
@@ -326,6 +324,69 @@ export function isStepSaved(step: StepId, a: NewSiteAnswers): boolean {
     default:
       return true;
   }
+}
+
+// --- Steps 6-7: logo and hero (R2, FR-P2-54) ----------------------------------
+//
+// These answers aren't in NewSiteAnswers: an upload is the draft's
+// selected_logo / selected_hero (POST /drafts/{id}/upload selects it), and
+// "Create with AI after I buy" is simply nothing selected. The server can't
+// record "after I buy" as a choice of its own, so it is the default whenever
+// nothing is uploaded. There is no route to clear a selection, so an upload
+// can be replaced but not removed.
+
+export type ImageChoice = 'upload' | 'later';
+
+export interface BrandImageState {
+  choice: ImageChoice;
+  /** The draft's selected_{role}_id (`upload-{role}`), null = after I buy. */
+  selectedId: string | null;
+  /** Object URL of the thumbnail; the wizard revokes it. */
+  thumbUrl: string | null;
+  uploading: boolean;
+  /** Inline upload error (type/size/server). */
+  error: string;
+}
+
+export function emptyImageState(): BrandImageState {
+  return { choice: 'later', selectedId: null, thumbUrl: null, uploading: false, error: '' };
+}
+
+/** Same as backend brand_assets_service / drafts.py: PNG, JPEG or WEBP
+ * (SVG rejected on purpose), 5 MB. The backend re-checks the real format. */
+export const IMAGE_ACCEPT = 'image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp';
+const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
+const IMAGE_EXT_RE = /\.(png|jpe?g|webp)$/i;
+export const IMAGE_MAX_BYTES = 5 * 1024 * 1024;
+
+export function imageLabel(role: 'logo' | 'hero'): string {
+  return role === 'logo' ? 'Logo' : 'Hero image';
+}
+
+/** Client-side pre-check of a picked file; '' = OK to upload. */
+export function checkImageFile(file: File, role: 'logo' | 'hero'): string {
+  const typeOk = file.type ? IMAGE_TYPES.includes(file.type) : IMAGE_EXT_RE.test(file.name);
+  if (!typeOk) {
+    return `${imageLabel(role)}: please choose a PNG, JPG or WEBP image.`;
+  }
+  if (file.size > IMAGE_MAX_BYTES) {
+    return `${imageLabel(role)}: the file is larger than 5 MB.`;
+  }
+  if (file.size === 0) {
+    return `${imageLabel(role)}: the file is empty.`;
+  }
+  return '';
+}
+
+/** Next on a logo/hero step: "after I buy" or a finished upload. */
+export function validateImageStep(state: BrandImageState): StepErrors {
+  if (state.uploading) {
+    return { image: 'Please wait for the upload to finish.' };
+  }
+  if (state.choice === 'upload' && !state.selectedId) {
+    return { image: 'Please choose an image to upload, or pick "Create with AI after I buy".' };
+  }
+  return {};
 }
 
 // --- localStorage mirror (FR-P2-3) -----------------------------------------
