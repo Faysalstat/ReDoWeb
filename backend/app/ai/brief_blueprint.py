@@ -394,6 +394,47 @@ def build_scraped_document(
     return BlueprintDocument(meta=meta, navigation=navigation, pages=pages)
 
 
+# Call B's user message carries the brief; this keeps it bounded whatever
+# the answers hold (every field is length-capped in schemas/draft.py, but
+# together they can pass ~5k chars). Facts are listed most-important first,
+# so a cut only ever drops the tail -- and a cut can only make the FAQ guard
+# stricter (fewer brief facts to match), never looser.
+MAX_BRIEF_TEXT_CHARS = 4000
+
+
+def build_brief_text(answers: NewSiteAnswers) -> str:
+    """The plain-text brief for review_blueprint(source_kind="new"): only
+    what the user typed, one fact per line. Contact lines come from the
+    user's own values, never from PLACEHOLDER_CONTACT, so a fake phone can
+    never back an FAQ answer. Capped at MAX_BRIEF_TEXT_CHARS."""
+    lines: list[str] = []
+
+    def add(label: str, value: str | None) -> None:
+        value = (value or "").strip()
+        if value:
+            lines.append(f"{label}: {value}")
+
+    add("Business name", answers.business_name)
+    add("Industry", brief_industries.label_for(answers.industry))
+    add("What we do", answers.description)
+    add("Audience", answers.audience)
+    add("Main call to action", (answers.cta_text or "").strip() or GOAL_CTA_TEXT.get(answers.goal or "", ""))
+    services = answers.services or []
+    if services:
+        lines.append("Services:")
+        for item in services:
+            description = (item.description or "").strip()
+            lines.append(f"- {item.title}: {description}" if description else f"- {item.title}")
+    for field, label in (("phone", "Phone"), ("email", "Email"), ("address", "Address"), ("hours", "Opening hours")):
+        add(label, _user_contact_value(answers, field))
+    text = "\n".join(lines)
+    if len(text) > MAX_BRIEF_TEXT_CHARS:
+        cut = text[:MAX_BRIEF_TEXT_CHARS]
+        newline = cut.rfind("\n")
+        text = cut[:newline] if newline > 0 else cut
+    return text
+
+
 def _content_type_for(path: str) -> str | None:
     suffix = PurePosixPath(path).suffix.lower()
     return {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}.get(suffix)

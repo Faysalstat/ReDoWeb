@@ -23,6 +23,7 @@ from .billing_reconcile import run_reconcile_once
 from .queue import TRACE_KEY, claim_next_job
 from .storage_cleanup import run_cleanup_once
 from .tasks_blueprint import extract_blueprint_task
+from .tasks_brief import build_brief_blueprint_task
 from .tasks_crawl import run_crawl_task
 from .tasks_full_site import generate_full_site_task
 from .tasks_generate import generate_tier_task
@@ -36,6 +37,7 @@ TASK_HANDLERS = {
     "generate_tier": generate_tier_task,
     "generate_full_site": generate_full_site_task,
     "run_seo": run_seo_task,
+    "build_brief_blueprint": build_brief_blueprint_task,
 }
 
 # Short per-process tag so concurrent workers' interleaved stdout is

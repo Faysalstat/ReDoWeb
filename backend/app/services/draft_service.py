@@ -356,6 +356,52 @@ def resolve_image(db: Session, draft: ProjectDraft, candidate_id: str) -> Path:
     return path
 
 
+# --- hand-off to the project ---------------------------------------------------
+
+
+def copy_selection_to_project(draft: ProjectDraft, project_root: Path) -> dict[str, str | None]:
+    """Copies the draft's selected logo/hero into the project's
+    brand_assets/brand-{role}.{ext} (server-built names, through
+    brand_assets_service.process_image_bytes + save) and returns
+    {role: project-root-relative path or None}.
+
+    Idempotent and never raises for a missing image: no selection ("create
+    with AI after I buy", R2) or a file that's gone keeps whatever
+    brand_assets/ already holds for the role (the submit route may have
+    copied it first) and otherwise leaves the role empty, so the generator
+    falls back to the wordmark / gradient. A selected path is resolved and
+    must stay inside the draft's uploads/ or candidates/ folder."""
+    settings = get_settings()
+    result: dict[str, str | None] = {}
+    for role in ROLES:
+        relative = draft.selected_logo if role == "logo" else draft.selected_hero
+        if relative:
+            subdir = UPLOADS_DIR if relative.startswith(f"{UPLOADS_DIR}/") else CANDIDATES_DIR
+            try:
+                source = resolve_in_draft(draft.id, relative, subdir=subdir)
+                data = source.read_bytes()
+                max_side = settings.brand_logo_max_side_px if role == "logo" else settings.brand_hero_max_side_px
+                image = brand_assets_service.process_image_bytes(
+                    data, role, max_bytes=settings.brand_asset_max_bytes, max_side=max_side
+                )
+                brand_assets_service.save(project_root, image)
+            except (CandidateNotFoundError, OSError, brand_assets_service.BrandAssetError) as exc:
+                logger.warning(
+                    "draft %s: selected %s could not be copied (%s); continuing without it",
+                    draft.id,
+                    role,
+                    type(exc).__name__,
+                    extra={
+                        "event": "brief.brand_asset_missing",
+                        "draft_id": str(draft.id),
+                        "role": role,
+                        "reason": type(exc).__name__,
+                    },
+                )
+        result[role] = brand_assets_service.find(project_root, role)
+    return result
+
+
 def selected_id(draft: ProjectDraft, batches: list[ImageBatch], role: str) -> str | None:
     """candidate_id of the current selection for `role` (for the image URL)."""
     path = draft.selected_logo if role == "logo" else draft.selected_hero
