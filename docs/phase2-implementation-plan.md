@@ -2,7 +2,7 @@
 
 **Design a new website + AI image agent.** Requirements: [PRD-phase2.md](PRD-phase2.md). This doc covers *how*: milestones, schema, API, tasks, files and tests.
 
-- Status: **not started** (written 2026-11-26). Update [PROGRESS.md](PROGRESS.md) as each milestone completes.
+- Status: **in progress** (written 2026-11-26, **re-planned 2026-11-28 — see R2**). Update [PROGRESS.md](PROGRESS.md) as each milestone completes.
 - Golden rule (PRD §10): every change is **additive or only applies when `kind == "new"`**. A milestone is not done until the existing test suite passes unchanged.
 - Working preference: Claude writes the code and prepares test runs; **the user runs real generations and manual tests**. Claude's own debug generations use the cheap test model.
 
@@ -24,6 +24,96 @@
 | M9 | Hardening: rate limits, draft cleanup, logs, docs, CLAUDE.md settled decision | all | Done |
 
 M2 and M4's mapping code can be built in parallel once M1 lands. M8 can trail M6.
+
+---
+
+## R2 — Re-plan 2026-11-28: AI images after purchase
+
+PRD [R2](PRD-phase2.md#r2--revision-2026-11-28-ai-images-after-purchase) moves the image agent from "before submission" to a **post-purchase action**. These parts stay as they are: M0, M1, M2, M5 and M8. M3, M4, M6 and M7 change as described here. Where the older text below conflicts with this section, this section wins.
+
+### Build order (R2)
+| # | Milestone | Depends on | Notes |
+|---|---|---|---|
+| M4 | New-site pipeline **without** images + `POST /projects/new-site` | M1 | Ready now: T4.9 → T4.6 → T4.7 → gate T4.8 |
+| M3 | **Post-purchase image runs + switching** | M1, M2 (only the run task needs M2) | The swap service, schema and routes can be built before the trial; the run task waits for T0.3 → M2 |
+| M6 | client-ng: toggle + wizard (upload or "after I buy") + post-purchase panel | M3, M4 | |
+| M7 | Redesign pop-up: one copy line | — | Tiny |
+
+### M3 (R2) — Post-purchase image runs + switching
+
+**Schema (additive migration):**
+- `image_batches` gains:
+  - `tier` (String 32, nullable);
+  - `run_number` (Integer, nullable);
+  - `quoted_credits` (Integer, nullable).
+
+  One **run** is a set of rows (logo, hero, + section for new sites) that share `project_id`, `tier` and `run_number`. `draft_id` stays nullable and is unused from now on.
+- New table `brand_image_selections`, unique on (`project_id`, `tier`, `role`), with:
+  - `project_id`, `tier`, `role` (`logo` | `hero`);
+  - `batch_id` (nullable);
+  - `candidate_id` (nullable; null means Original);
+  - `original_ref` (the filename the pages used before the first switch);
+  - `applied_at`, `updated_at`.
+
+**Credits (`image_credit_service`, reworked):**
+- Pure `decide_run_charge(succeeded_runs_for_tier, regen_price) -> (included, credits)`. Run 1 is included; later runs cost `image_regen_credits`.
+- Key `image_regen:{project}:{tier}:{n}`.
+- `settle_run` locks the project row, then the wallet row. It re-decides from committed rows, never charges more than `quoted_credits`, and charges nothing when 0 candidates passed.
+- The daily free cap and per-draft free batches are removed. `free_batches_per_day` stays in settings, unused, and the admin UI hides it later.
+
+**Swap (`services/brand_swap_service.py`, no AI):**
+- Output dirs for a tier: `generated/{tier}/`, plus `full/` and `seo/` if they exist.
+- **Finding what to replace.** Redesign pages reference the logo or hero by the filename `_copy_images` gave it (from `blueprint.meta.logo`, or the home hero's `background_image`). New sites use the `data-rdw="logo|hero|section-N"` anchors (T4.9).
+- **First apply:**
+  1. store `original_ref`;
+  2. copy the candidate to `images/brand-{role}.{ext}`;
+  3. rewrite every reference in `.html`/`.css` from `original_ref` to the stable name;
+  4. for new sites, insert or replace the `<img>` inside the anchor (BeautifulSoup);
+  5. update `width`/`height`.
+- **Later applies** only overwrite the stable file. **Original** reverses the rewrite back to `original_ref`.
+- **After every apply:** delete the tier's cached ZIP and bump a `?v=` token in the selection row, which the preview URL uses.
+- **Safety:** every path is resolved and must stay inside `projects/{id}/`. Candidate ids are looked up from DB rows, never taken as paths. While a full-site or SEO job for the tier is running, the apply returns 409.
+- **Re-apply hook:** `tasks_full_site` and `tasks_seo` call `brand_swap_service.reapply_if_selected(project, tier, out_dir)` at the end. With no selection row it returns at once, so the T4.0 pins and the redesign output are unchanged.
+
+**Run task (`workers/tasks_images.run_brand_images_task`, needs M2):**
+1. load the project, tier and blueprint;
+2. moderation pre-check;
+3. `image_agent.run_batch` for logo ×3 and hero ×3, plus section ×N for new sites;
+4. write the files to `projects/{id}/brand_candidates/{tier}/{run}/` through `process_generated_image`;
+5. `settle_run`;
+6. for new sites, auto-apply the section images.
+
+A `BrandAssetError` counts as a failed candidate. Usage is logged as `purpose="image_generation"`.
+
+**Routes (`routers/brand_images.py`)** all require the owner, check `deleted_at`, and require the tier to be purchased:
+
+| Method & path | Purpose |
+|---|---|
+| `POST /api/v1/projects/{id}/tiers/{tier}/brand-images` | Quote and start a run → `{run_number, quoted_credits}`. 402 when the balance is too low for a paid run; 409 while a run is active |
+| `GET /api/v1/projects/{id}/tiers/{tier}/brand-images` | Runs, candidates (with QC result), current selection, `next_run_credits`, preview `v` token |
+| `GET /api/v1/projects/{id}/tiers/{tier}/brand-images/{candidate_id}` | Serve a candidate (owner only, not under `/preview`) |
+| `POST /api/v1/projects/{id}/tiers/{tier}/brand-images/select` `{role, candidate_id \| null}` | Apply a candidate, or Original |
+
+`tier_actions[tier]` gains `brand_images_available` and `brand_images_status`. These are additive fields; the existing fields don't change.
+
+### M4 changes (R2)
+- `build_brief_blueprint_task`: **drop step 3** (section images). The cost gate passes `extra_fixed_usd=0`.
+- **New task T4.9**, new-site generator only: a text wordmark when there's no logo file, a palette-gradient hero when there's no hero file, section image slots as styled blocks, and the `data-rdw` anchors. The redesign `TECH_CONSTRAINTS` pin stays unchanged.
+- `POST /projects/new-site`: logo and hero are optional. The draft's uploads are copied to `brand_assets/`, and "after I buy" means no file.
+
+### M6 changes (R2)
+- Wizard steps 6–7: Upload, or "Create with AI after I buy". This needs no batch polling in the wizard.
+- New **post-purchase panel** on the project page, per purchased tier:
+  - a **Generate logo & hero** button, with an "Included" or "2 credits" badge;
+  - a polled progress line;
+  - Logo and Hero thumbnail rows (Original + candidates) where a click applies the image;
+  - the preview iframe reloads with the new `v` token;
+  - **Generate 3 more**;
+  - the "may resemble existing designs" note.
+- The old pre-submission candidate picker is not built.
+
+### M7 changes (R2)
+- The brand-assets pop-up gets one copy line (PRD FR-P2-53). No backend change, and `brand_draft_id` is not added.
 
 ---
 
@@ -149,6 +239,8 @@ New module `app/ai/image_agent.py`. Pure functions where possible so they can be
 
 ## M3 — Drafts + candidate batches API
 
+> **R2:** the draft router is kept; the candidate-batch routes and the free/daily-cap credit rules below are superseded by **M3 (R2)** above.
+
 ### Router `app/routers/drafts.py` (new, all routes `get_current_user`, user-scoped)
 | Method & path | Purpose |
 |---|---|
@@ -215,6 +307,8 @@ New module `app/ai/image_agent.py`. Pure functions where possible so they can be
 - **FAQ guard** in code: `_merge_content_review` stays the same. A new post-merge filter `enforce_faq_from_brief(faq, brief_text)` runs only for `source_kind == "new"` and drops any FAQ answer containing a number, price, time, guarantee or claim term not found in the brief text. It reuses the verbatim/claim-check style of the existing anti-fabrication checks.
 
 ### Stage — `app/workers/tasks_brief.build_brief_blueprint_task`
+
+> **R2:** step 3 (section images) is dropped; see **M4 changes (R2)**.
 Registered in `queue_worker.py`. Steps (each updates `JobProgress`-style status for the progress page):
 1. status `extracting_blueprint`;
 2. write `brand_assets/` from the draft's selected images;
@@ -292,6 +386,8 @@ Failure policy is the same as other stages: a broad `except` marks the project `
 
 ## M6 — client-ng: toggle, wizard, picker, copy
 
+> **R2:** the candidate picker moves to the post-purchase panel; see **M6 changes (R2)** above.
+
 All in `client-ng/src/app/`. **Nothing in `frontend/` or `frontend-playful/`.**
 
 - **API layer** (`core/redowebs-api.service.ts`, `.models.ts`):
@@ -322,6 +418,8 @@ All in `client-ng/src/app/`. **Nothing in `frontend/` or `frontend-playful/`.**
 ---
 
 ## M7 — Redesign pop-up "Generate with AI"
+
+> **R2:** superseded; only a copy line remains (see **M7 changes (R2)** above).
 
 - `shared/components/brand-assets-dialog.component.ts`: each slot uses the picker from M6 with three choices (Upload / Generate with AI / leave empty when "later" is ticked).
   - Generating creates or resumes a `redesign_assets` draft (`answers`: the URL + optional business name/notes the dialog asks for when AI is chosen; the brief is otherwise thin, so the dialog asks for 1 line about the business).
