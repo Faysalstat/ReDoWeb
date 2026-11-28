@@ -137,7 +137,7 @@ Status values: `todo` · `in_progress` · `done` · `blocked (reason)` · `user_
 ### M6 — client-ng UI
 | ID | Task | Deps | Status | Done when |
 |---|---|---|---|---|
-| T6.1 | API service + models (drafts, brand-image runs/select, `submitNewSite`, optional `kind`) | T3.11, T4.7 | todo | `ng build` passes |
+| T6.1 | API service + models (drafts, brand-image runs/select, `submitNewSite`, optional `kind`) | T3.11, T4.7 | in_progress | `ng build` passes |
 | T6.2 | Home toggle (redesign branch markup moved unchanged) | T6.1 | todo | `ng build`; redesign form identical |
 | T6.3 | Wizard shell + steps 1–5, 8, 9 (autosave + `localStorage` mirror) | T6.2 | todo | `ng build` |
 | T6.4 | Wizard steps 6–7: Upload, or "Create with AI after I buy" (R2: no candidate picker in the wizard) | T6.3 | todo | `ng build` |
@@ -149,7 +149,7 @@ Status values: `todo` · `in_progress` · `done` · `blocked (reason)` · `user_
 | ID | Task | Deps | Status | Done when |
 |---|---|---|---|---|
 | T7.1 | ~~Optional `brand_draft_id` on `/with-brand-assets`~~ | — | dropped (R2: no AI in the pop-up; `projects.brand_draft_id` stays unused) | — |
-| T7.2 | `brand-assets-dialog`: one copy line, "Want an AI logo? You can create one after you buy a design." | — | in_progress | `ng build`; behaviour unchanged |
+| T7.2 | `brand-assets-dialog`: one copy line, "Want an AI logo? You can create one after you buy a design." | — | done | `ng build`; behaviour unchanged |
 | T7.3 | **USER GATE:** redesign end to end (gpt-4o-mini): buy a tier, Generate logo & hero, switch both, Generate all pages + SEO keep the choice, the ZIP has it | T7.2, T6.7, T3.10 | user_gate | — |
 
 ### M8 — Admin
@@ -214,3 +214,4 @@ R2 order without the trial: **T4.9 → T4.6 → T4.7 → T4.10** (then gate T4.8
 | 2026-11-28 | T3.9 | done (tester PASS, reviewer APPROVE, 1 round). Follow-ups (lock, SEO-copy width/height, crash-safe journal, `/preview` deny-list, ZIP `brand/` follows the choice) added to T3.10 and T3.11 | 1231 passed / 1 env-failure | see git log |
 | 2026-11-29 | T3.10 | done (tester PASS, reviewer APPROVE, 1 round). Full-site and SEO keep the applied choice; per-tier advisory lock; crash-safe journal; SEO-copy width/height restore | 1245 passed / 1 env-failure | see git log |
 | 2026-11-29 | T3.11 | done (tester PASS, reviewer APPROVE, 1 round). Brand-images list/serve/select routes, `tier_actions` additive fields, `/preview` deny-list, ZIP `brand/` follows the applied logo | 1280 passed / 1 env-failure | see git log |
+| 2026-11-29 | T7.2 | done (tester PASS, reviewer APPROVE, 1 round). One copy line in the client-ng brand-assets pop-up | ng build ok | see git log |

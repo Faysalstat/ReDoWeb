@@ -120,6 +120,8 @@ interface Slot {
           }
         </div>
 
+        <p class="mt-4 text-xs text-muted-foreground">Want an AI logo? You can create one after you buy a design.</p>
+
         <label class="mt-6 flex items-start gap-3 text-sm text-muted-foreground cursor-pointer">
           <input
             type="checkbox"
