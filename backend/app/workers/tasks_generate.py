@@ -96,7 +96,7 @@ def generate_tier_task(project_id: str, tier: str) -> dict:
             wallet_service.spend(
                 db,
                 user_id=project.user_id,
-                amount=wallet_service.GENERATION_SPEND_CREDITS,
+                amount=wallet_service.credits_for_initial_generation(project, db),
                 reason="generation_spend",
                 related_project_id=project.id,
                 related_job_id=job.id,

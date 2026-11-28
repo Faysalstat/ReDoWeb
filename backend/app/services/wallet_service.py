@@ -5,6 +5,7 @@ from datetime import datetime
 from sqlalchemy.orm import Session
 
 from ..models import CreditTransaction, CreditWallet
+from . import cost_settings_service
 
 SIGNUP_GRANT_CREDITS = 3
 
@@ -13,6 +14,15 @@ SIGNUP_GRANT_CREDITS = 3
 # intentionally never enough to download anything" note. Download cost is
 # per-tier instead (tier_service.Tier.download_credit_cost).
 GENERATION_SPEND_CREDITS = 1
+
+
+def credits_for_initial_generation(project, db: Session) -> int:
+    """The initial generation charge (`generation_spend:{project}` key):
+    the admin's `new_site_generation_credits` for a new site (PRD-phase2
+    FR-P2-37), GENERATION_SPEND_CREDITS for every other project."""
+    if getattr(project, "kind", None) == "new":
+        return cost_settings_service.get_new_site_generation_credits(db)
+    return GENERATION_SPEND_CREDITS
 
 
 class InsufficientCreditsError(Exception):

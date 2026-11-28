@@ -1,3 +1,4 @@
+import logging
 import shutil
 import uuid
 from collections.abc import Callable
@@ -15,9 +16,11 @@ from ..db.session import get_db
 from ..models import Blueprint, GenerationJob, Project, SubmissionLog, User
 from ..rate_limit import limiter
 from ..schemas.crawl import CrawlRequest
+from ..schemas.draft import NewSiteAnswers
 from ..schemas.project import (
     GenerationApprovalResponse,
     GenerationCostGateInfo,
+    NewSiteSubmitRequest,
     ProjectBlueprintSummary,
     ProjectGenerationSummary,
     ProjectListItem,
@@ -31,6 +34,7 @@ from ..services import (
     brand_assets_service,
     cost_estimation_service,
     cost_settings_service,
+    draft_service,
     generation_status_service,
     project_display,
     storage_capacity_service,
@@ -40,6 +44,8 @@ from ..services import (
 )
 from ..services.storage_capacity_service import InsufficientDiskSpaceError
 from ..workers.queue import enqueue
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1", tags=["projects"])
 
@@ -149,12 +155,38 @@ def _create_project(
     payload: CrawlRequest,
     before_commit: Callable[[Project], None] | None = None,
 ) -> ProjectSubmitResponse:
-    """Shared by both submit routes. `before_commit` runs after the project
-    row is flushed (so it has an id) and before anything is committed or
-    enqueued; if it raises, the row is rolled back, any brand_assets/ it wrote
-    is removed, and no crawl is enqueued."""
-    client_ip = request.client.host if request.client else None
+    """Shared by both redesign submit routes. `before_commit` runs after the
+    project row is flushed (so it has an id) and before anything is committed
+    or enqueued; if it raises, the row is rolled back, any brand_assets/ it
+    wrote is removed, and no crawl is enqueued."""
+    client_ip = _client_ip(request)
+    _check_can_submit(db, current_user, wallet_service.GENERATION_SPEND_CREDITS)
 
+    project = Project(
+        user_id=current_user.id,
+        source_url=str(payload.url),
+        tos_accepted=payload.tos_accepted,
+        submitted_ip=client_ip,
+        status="pending",
+    )
+    _insert_project(db, request, current_user, project, lambda _project: str(payload.url), before_commit)
+
+    # Every enabled tier's generate_tier job is enqueued as an independent
+    # fan-out (see tasks_blueprint.py::extract_blueprint_task) once crawl +
+    # blueprint extraction succeed, rather than chained one at a time -- see
+    # docs/concurrency-scaling-plan.md.
+    _enqueue_first_stage(db, "run_crawl", {"project_id": str(project.id), "url": str(payload.url)})
+
+    return ProjectSubmitResponse(project_id=str(project.id), status=project.status)
+
+
+def _client_ip(request: Request) -> str | None:
+    return request.client.host if request.client else None
+
+
+def _check_can_submit(db: Session, current_user: User, credits_needed: int) -> None:
+    """The submit routes' pre-checks, in this order: free disk (503), then
+    the wallet fast-fail (402). Nothing is written to the DB."""
     # Checked before any DB writes or credit check -- a rejected submission
     # here never charges a credit and never enqueues a crawl.
     try:
@@ -167,16 +199,21 @@ def _create_project(
     # spend() call in generate_tier_task once crawl+blueprint have actually
     # succeeded, which is what actually decides whether the charge happens).
     wallet = wallet_service.get_or_create_wallet(db, current_user.id)
-    if wallet.balance < wallet_service.GENERATION_SPEND_CREDITS:
+    if wallet.balance < credits_needed:
         raise HTTPException(status_code=402, detail="Insufficient credits to start a generation")
 
-    project = Project(
-        user_id=current_user.id,
-        source_url=str(payload.url),
-        tos_accepted=payload.tos_accepted,
-        submitted_ip=client_ip,
-        status="pending",
-    )
+
+def _insert_project(
+    db: Session,
+    request: Request,
+    current_user: User,
+    project: Project,
+    submission_url: Callable[[Project], str],
+    before_commit: Callable[[Project], None] | None = None,
+) -> None:
+    """Adds + flushes `project`, adds its SubmissionLog (url from
+    `submission_url(project)`, called once the project has an id), runs
+    `before_commit` (see _create_project) and commits."""
     db.add(project)
     db.flush()
 
@@ -184,10 +221,10 @@ def _create_project(
         SubmissionLog(
             project_id=project.id,
             user_id=current_user.id,
-            url=str(payload.url),
-            ip=client_ip,
+            url=submission_url(project),
+            ip=project.submitted_ip,
             user_agent=request.headers.get("user-agent"),
-            tos_accepted=payload.tos_accepted,
+            tos_accepted=project.tos_accepted,
         )
     )
     if before_commit is not None:
@@ -206,17 +243,92 @@ def _create_project(
             raise
     db.commit()
 
-    project_id = str(project.id)
 
-    # Every enabled tier's generate_tier job is enqueued as an independent
-    # fan-out (see tasks_blueprint.py::extract_blueprint_task) once crawl +
-    # blueprint extraction succeed, rather than chained one at a time -- see
-    # docs/concurrency-scaling-plan.md.
+def _enqueue_first_stage(db: Session, task_name: str, payload: dict) -> None:
+    """Enqueues the project's first pipeline stage with `payload` plus the
+    enabled tiers snapshotted now (`tier_keys`, last key), and commits."""
     tier_keys = [tier.key for tier in tier_service.get_enabled_tiers()]
-    enqueue(db, "run_crawl", {"project_id": project_id, "url": str(payload.url), "tier_keys": tier_keys})
+    enqueue(db, task_name, {**payload, "tier_keys": tier_keys})
     db.commit()
 
-    return ProjectSubmitResponse(project_id=project_id, status=project.status)
+
+@router.post("/projects/new-site", response_model=ProjectSubmitResponse, status_code=202)
+@limiter.limit(get_settings().rate_limit_submit)
+def submit_new_site(
+    payload: NewSiteSubmitRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> ProjectSubmitResponse:
+    """Submits a finished "Design a new website" wizard draft (PRD-phase2
+    FR-P2-20). Logo and hero are optional (R2: "Create with AI after I buy"
+    means no file; the generator draws a wordmark / gradient). The first
+    stage is build_brief_blueprint instead of run_crawl."""
+    try:
+        draft = draft_service.get_owned_draft(db, payload.draft_id, current_user.id, for_write=True)
+    except draft_service.DraftNotFoundError:
+        raise HTTPException(status_code=404, detail=f"No draft found for id {payload.draft_id}") from None
+    except draft_service.DraftReadOnlyError:
+        raise HTTPException(status_code=409, detail="This draft was already submitted") from None
+    except draft_service.DraftExpiredError:
+        raise HTTPException(status_code=410, detail="This draft has expired -- start the wizard again") from None
+    # Lock the draft row so a double click can't submit it twice.
+    db.refresh(draft, with_for_update=True)
+    if draft.submitted_project_id is not None:
+        raise HTTPException(status_code=409, detail="This draft was already submitted")
+    if draft.kind != "new":
+        raise HTTPException(status_code=422, detail="This draft is not a new-site brief")
+    missing = draft_service.missing_fields(draft)
+    if missing:
+        raise HTTPException(
+            status_code=422, detail=f"Please finish the wizard first (missing: {', '.join(missing)})"
+        )
+    if not payload.tos_accepted:
+        raise HTTPException(status_code=422, detail="Please accept the Terms of Service")
+
+    _check_can_submit(db, current_user, cost_settings_service.get_new_site_generation_credits(db))
+
+    domain = NewSiteAnswers.model_validate(draft.answers or {}).domain
+    project = Project(
+        user_id=current_user.id,
+        kind="new",
+        # Never a placeholder host: a null origin is handled downstream.
+        source_url=f"https://{domain}/" if domain else None,
+        tos_accepted=True,
+        submitted_ip=_client_ip(request),
+        status="pending",
+        brand_draft_id=draft.id,
+    )
+
+    def _hand_off_draft(project: Project) -> None:
+        # Copied now, not only by the build_brief_blueprint stage, so the
+        # daily draft expiry can't delete the files before the stage runs.
+        # The stage's copy is idempotent; the draft's own files are left to
+        # that expiry.
+        project_root = Path(get_settings().storage_root) / "projects" / str(project.id)
+        brand = draft_service.copy_selection_to_project(draft, project_root)
+        project.brand_logo_path = brand["logo"]
+        project.brand_hero_path = brand["hero"]
+        draft.submitted_project_id = project.id
+
+    _insert_project(
+        db, request, current_user, project, lambda project: f"new-site:{project.id}", _hand_off_draft
+    )
+    _enqueue_first_stage(db, "build_brief_blueprint", {"project_id": str(project.id)})
+    logger.info(
+        "new site submitted: project %s from draft %s",
+        project.id,
+        draft.id,
+        extra={
+            "event": "brief.submitted",
+            "project_id": str(project.id),
+            "user_id": str(current_user.id),
+            "draft_id": str(draft.id),
+            "has_logo": project.brand_logo_path is not None,
+            "has_hero": project.brand_hero_path is not None,
+        },
+    )
+    return ProjectSubmitResponse(project_id=str(project.id), status=project.status)
 
 
 @router.get("/projects", response_model=list[ProjectListItem])

@@ -1,6 +1,14 @@
+import uuid
 from datetime import datetime
 
 from pydantic import BaseModel
+
+
+class NewSiteSubmitRequest(BaseModel):
+    """POST /projects/new-site (PRD-phase2 FR-P2-20)."""
+
+    draft_id: uuid.UUID
+    tos_accepted: bool = False
 
 
 class ProjectSubmitResponse(BaseModel):
