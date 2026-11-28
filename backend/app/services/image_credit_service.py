@@ -1,284 +1,309 @@
-"""Credits for Phase 2 image batches (PRD FR-P2-39, FR-P2-35).
+"""Credits for Phase 2 post-purchase image runs (PRD R2 FR-P2-48, FR-P2-35).
+
+A **run** is the set of `image_batches` rows (logo, hero, + section for new
+sites) sharing `project_id`, `tier` and `run_number`. A run **succeeded**
+when at least one of its rows has `status == "succeeded"` (the run task sets
+a row to succeeded when at least one of its candidates passed QC). That is
+the single source of truth for "the included run is used up"; there is no
+counter column.
 
 Rules:
-- the first batch per role per draft is free, as long as the user has used
-  fewer than `image_free_batches_per_day` free batches in the last 24 h;
-- every other batch costs `image_regen_credits` (default 2);
-- a batch is only charged once at least one candidate passed QC. A refused,
-  failed or empty batch is never charged and never counts as a free batch;
-- "free batches used today" is counted from `image_batches` rows
-  (`is_free` and `status == "succeeded"` in the last 24 h), not a counter.
+- the first succeeded run per purchased (project, tier) is included in the
+  purchase: nothing charged, the ledger is not touched;
+- every later run costs `image_regen_credits` (admin setting, may be 0);
+- the price is quoted when the run starts (`quoted_credits` on its rows) and
+  settlement never charges more than the quote;
+- a run is charged only when at least one candidate passed. A refused,
+  failed or empty run is free and doesn't use up the included run;
+- ledger key `image_regen:{project}:{tier}:{run_number}`, reason
+  `image_regen`.
 
-The decision is pure (`decide_batch_charge`). The rest is thin queries plus
-one `wallet_service.spend()` call with key `image_regen:{draft}:{role}:{n}`.
+Call order for T3.11 / T3.12:
 
-Intended call order for T3.4 (route + queue task):
+1. GET route (display): `quote_run(db, project, tier)` -> `RunQuote` for
+   `next_run_credits`. Read-only, no lock.
+2. POST start route: `start_run(db, project=..., tier=..., user_id=...,
+   roles=[...])`, then commit and enqueue the task. Under a FOR UPDATE lock
+   on the project row it checks the tier is purchased (`TierNotPurchasedError`
+   -> 403/404 at the route's choice), that no run for (project, tier) is
+   queued/running (`ImageRunActiveError` -> 409), quotes, checks the balance
+   covers a paid quote (`InsufficientCreditsError` -> 402, nothing written),
+   assigns `run_number = max + 1` and **inserts one queued row per role**
+   with `tier`, `run_number` and `quoted_credits`. Two concurrent starts
+   serialize on the project lock, so they can't share a run number or both
+   start. `check_can_start` is the same check without the lock or insert.
+3. Run task, after the candidates are on disk and each row's status is set:
+   `settle_run(db, project_id=..., tier=..., run_number=..., passed_count=...,
+   now=...)`, then commit. It locks the project row, then the wallet row,
+   re-decides from committed rows (succeeded runs with a lower number),
+   charges `min(decided, quoted_credits)` and stamps `is_free` /
+   `charged_credits` on the run's rows in the same transaction. The whole
+   charge is stored on the run's first row (by role order, then id); the
+   others get 0, so `sum(charged_credits)` over a run is its charge.
+   `passed_count == 0` changes nothing. A repeat settle is a no-op on the
+   ledger (same key). `InsufficientCreditsError` propagates with nothing
+   written; the task marks the run failed, uncharged. Charged rows are
+   never deleted.
 
-1. Request route: `quote_batch()` then `check_can_request()` (fast-fail,
-   402 on `InsufficientCreditsError`, same style as `_create_project`).
-   This is a UX check only; nothing is charged and nothing is locked.
-2. Queue task, after the agent ran and the passed candidates are on disk:
-   `settle_batch(db, batch_id=..., passed_count=..., now=...)` and then
-   commit. It locks the draft row and the user's wallet row
-   (`SELECT ... FOR UPDATE`, in that order), re-reads the batch, re-decides
-   free/paid from committed rows, spends, and marks the batch `succeeded`
-   with `is_free`/`charged_credits` in the same transaction. Two concurrent
-   batches for the same draft (or two drafts of the same user) therefore
-   settle one after the other, and the second one sees the first as a
-   succeeded (free) batch, so they can't both be free.
-   With `passed_count == 0` it changes nothing; the task marks the batch
-   `failed`/`refused` itself. If `settle_batch` raises
-   `InsufficientCreditsError` (balance spent elsewhere meanwhile), nothing
-   was written; the task should mark the batch failed, uncharged.
-
-The row locks are Postgres-only in effect: SQLite ignores FOR UPDATE, and
-`image_batches`/`project_drafts` can't be created in the SQLite test DB
-(JSONB), so the tests cover the decision, the charge and the settle flow
-with the queries faked.
+The row locks are Postgres-only in effect (SQLite ignores FOR UPDATE), and
+`projects` can't be created in the SQLite test DB (INET), so the tests fake
+the project lock and use a real `image_batches` table.
 """
 
 import logging
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from ..models import CreditWallet, ImageBatch, ProjectDraft
-from . import cost_settings_service, wallet_service
+from ..models import CreditWallet, ImageBatch, Project
+from . import cost_settings_service, tier_actions_service, wallet_service
 from .wallet_service import InsufficientCreditsError
 
 logger = logging.getLogger(__name__)
 
 IMAGE_REGEN_REASON = "image_regen"
 _IMAGE_REGEN_KEY_PREFIX = "image_regen:"
-FREE_WINDOW = timedelta(hours=24)
-# A request needs at least this balance even when the batch would be free.
-MIN_BALANCE_TO_REQUEST = 1
+ACTIVE_STATUSES = ("queued", "running")
+_ROLE_ORDER = {"logo": 0, "hero": 1, "section": 2}
 
 __all__ = [
-    "BatchCharge",
+    "ImageRunActiveError",
     "InsufficientCreditsError",
+    "RunCharge",
+    "RunQuote",
     "SettleResult",
-    "charge_batch",
-    "check_can_request",
-    "count_free_batches_today",
-    "decide_batch_charge",
+    "TierNotPurchasedError",
+    "check_can_start",
+    "decide_run_charge",
     "image_regen_key",
-    "is_first_batch_for_role",
-    "quote_batch",
-    "settle_batch",
+    "quote_run",
+    "settle_run",
+    "start_run",
 ]
 
 
+class TierNotPurchasedError(Exception):
+    """Image runs are a post-purchase action for this tier."""
+
+
+class ImageRunActiveError(Exception):
+    """A run for this (project, tier) is still queued or running (409)."""
+
+
 @dataclass(frozen=True)
-class BatchCharge:
-    is_free: bool
+class RunCharge:
+    included: bool
+    credits: int
+
+
+@dataclass(frozen=True)
+class RunQuote:
+    run_number: int
+    included: bool
     credits: int
 
 
 @dataclass(frozen=True)
 class SettleResult:
     charged: bool
-    is_free: bool
+    included: bool
     credits: int
-    batch_number: int
-    already_settled: bool = False
+    run_number: int
 
 
-def decide_batch_charge(
-    *, is_first_for_role_in_draft: bool, free_used_today: int, daily_cap: int, regen_price: int
-) -> BatchCharge:
-    """Free when it's the first batch for this role in this draft and the
-    user's daily free allowance isn't used up; otherwise paid at
-    `regen_price`. With `regen_price == 0` a non-free batch comes out as
-    `is_free=False, credits=0`: it costs nothing but doesn't use up a free
-    batch, so the daily allowance only counts real free batches."""
-    if is_first_for_role_in_draft and free_used_today < daily_cap:
-        return BatchCharge(is_free=True, credits=0)
-    return BatchCharge(is_free=False, credits=max(0, int(regen_price)))
+def decide_run_charge(succeeded_runs_before: int, regen_price: int) -> RunCharge:
+    """Included when no earlier run for this (project, tier) succeeded;
+    otherwise `regen_price`. With `regen_price == 0` a later run comes out
+    as `included=False, credits=0`: costless, but not the included run."""
+    if succeeded_runs_before <= 0:
+        return RunCharge(included=True, credits=0)
+    return RunCharge(included=False, credits=max(0, int(regen_price)))
 
 
-def image_regen_key(draft_id: uuid.UUID, role: str, batch_number: int) -> str:
-    """The one place the image-batch ledger key is built."""
-    return f"{_IMAGE_REGEN_KEY_PREFIX}{draft_id}:{role}:{batch_number}"
+def image_regen_key(project_id: uuid.UUID, tier: str, run_number: int) -> str:
+    """The one place the image-run ledger key is built."""
+    return f"{_IMAGE_REGEN_KEY_PREFIX}{project_id}:{tier}:{run_number}"
 
 
-# --- thin queries (statement builders are unit-tested by compiling them) ---
+# --- thin queries ---
 
 
-def _free_batches_since_stmt(user_id: uuid.UUID, since: datetime, exclude_batch_id: uuid.UUID | None = None):
-    stmt = select(func.count(ImageBatch.id)).where(
-        ImageBatch.user_id == user_id,
-        ImageBatch.is_free.is_(True),
-        ImageBatch.status == "succeeded",
-        ImageBatch.created_at >= since,
+def _run_filter(stmt, project_id: uuid.UUID, tier: str):
+    return stmt.where(ImageBatch.project_id == project_id, ImageBatch.tier == tier)
+
+
+def count_succeeded_runs_before(db: Session, project_id: uuid.UUID, tier: str, run_number: int) -> int:
+    """Distinct runs numbered below `run_number` with a succeeded row."""
+    stmt = _run_filter(select(func.count(func.distinct(ImageBatch.run_number))), project_id, tier).where(
+        ImageBatch.status == "succeeded", ImageBatch.run_number < run_number
     )
-    if exclude_batch_id is not None:
-        stmt = stmt.where(ImageBatch.id != exclude_batch_id)
-    return stmt
+    return int(db.execute(stmt).scalar_one())
 
 
-def _succeeded_for_role_stmt(draft_id: uuid.UUID, role: str, exclude_batch_id: uuid.UUID | None = None):
-    stmt = select(func.count(ImageBatch.id)).where(
-        ImageBatch.draft_id == draft_id,
-        ImageBatch.role == role,
-        ImageBatch.status == "succeeded",
+def max_run_number(db: Session, project_id: uuid.UUID, tier: str) -> int:
+    stmt = _run_filter(select(func.max(ImageBatch.run_number)), project_id, tier)
+    return int(db.execute(stmt).scalar_one() or 0)
+
+
+def has_active_run(db: Session, project_id: uuid.UUID, tier: str) -> bool:
+    stmt = _run_filter(select(ImageBatch.id), project_id, tier).where(ImageBatch.status.in_(ACTIVE_STATUSES))
+    return db.execute(stmt.limit(1)).first() is not None
+
+
+def _run_rows(db: Session, project_id: uuid.UUID, tier: str, run_number: int) -> list[ImageBatch]:
+    rows = (
+        db.query(ImageBatch)
+        .filter(ImageBatch.project_id == project_id, ImageBatch.tier == tier, ImageBatch.run_number == run_number)
+        .populate_existing()
+        .all()
     )
-    if exclude_batch_id is not None:
-        stmt = stmt.where(ImageBatch.id != exclude_batch_id)
-    return stmt
+    return sorted(rows, key=lambda r: (_ROLE_ORDER.get(r.role, 99), str(r.id)))
 
 
-def count_free_batches_today(
-    db: Session, user_id: uuid.UUID, now: datetime, *, exclude_batch_id: uuid.UUID | None = None
-) -> int:
-    """Free batches that actually succeeded for this user in the last 24 h,
-    across all their drafts."""
-    return int(db.execute(_free_batches_since_stmt(user_id, now - FREE_WINDOW, exclude_batch_id)).scalar_one())
-
-
-def count_succeeded_batches_for_role(
-    db: Session, draft_id: uuid.UUID, role: str, *, exclude_batch_id: uuid.UUID | None = None
-) -> int:
-    return int(db.execute(_succeeded_for_role_stmt(draft_id, role, exclude_batch_id)).scalar_one())
-
-
-def is_first_batch_for_role(
-    db: Session, draft_id: uuid.UUID, role: str, *, exclude_batch_id: uuid.UUID | None = None
-) -> bool:
-    """No succeeded batch for this role in this draft yet. Refused, failed
-    and in-flight batches don't count (FR-P2-35)."""
-    return count_succeeded_batches_for_role(db, draft_id, role, exclude_batch_id=exclude_batch_id) == 0
-
-
-def _decide(
-    db: Session, *, user_id: uuid.UUID, draft_id: uuid.UUID, role: str, now: datetime,
-    exclude_batch_id: uuid.UUID | None = None,
-) -> BatchCharge:
-    return decide_batch_charge(
-        is_first_for_role_in_draft=is_first_batch_for_role(db, draft_id, role, exclude_batch_id=exclude_batch_id),
-        free_used_today=count_free_batches_today(db, user_id, now, exclude_batch_id=exclude_batch_id),
-        daily_cap=cost_settings_service.get_image_free_batches_per_day(db=db),
-        regen_price=cost_settings_service.get_image_regen_credits(db=db),
+def _quote(db: Session, project_id: uuid.UUID, tier: str) -> RunQuote:
+    run_number = max_run_number(db, project_id, tier) + 1
+    charge = decide_run_charge(
+        count_succeeded_runs_before(db, project_id, tier, run_number),
+        cost_settings_service.get_image_regen_credits(db=db),
     )
+    return RunQuote(run_number=run_number, included=charge.included, credits=charge.credits)
 
 
-def quote_batch(db: Session, user_id: uuid.UUID, draft_id: uuid.UUID, role: str, now: datetime) -> BatchCharge:
-    """What a batch requested now would cost (for the request route's
-    `will_charge`). Not binding: `settle_batch` re-decides under a lock."""
-    return _decide(db, user_id=user_id, draft_id=draft_id, role=role, now=now)
+def _require_purchased(db: Session, project: Project, tier: str) -> None:
+    if not tier_actions_service.is_purchased(db, project, tier):
+        raise TierNotPurchasedError(f"Tier {tier!r} of project {project.id} isn't purchased")
 
 
-def check_can_request(db: Session, user_id: uuid.UUID, quote: BatchCharge) -> None:
-    """Request-time fast-fail: balance must be >= 1, and >= the price when
-    the batch would be paid. Raises InsufficientCreditsError; the route maps
-    it to 402."""
+def quote_run(db: Session, project: Project, tier: str) -> RunQuote:
+    """What the next run would cost (GET route's `next_run_credits`).
+    Read-only and not binding: `start_run` re-quotes under the lock.
+    `run_number` is a hint; `start_run` assigns the real one."""
+    _require_purchased(db, project, tier)
+    return _quote(db, project.id, tier)
+
+
+def check_can_start(db: Session, user_id: uuid.UUID, project_id: uuid.UUID, tier: str, quote: RunQuote) -> None:
+    """Fast-fail: 409-style `ImageRunActiveError` when a run is queued or
+    running, 402-style `InsufficientCreditsError` when a paid quote is above
+    the balance. An included run needs no balance."""
+    if has_active_run(db, project_id, tier):
+        raise ImageRunActiveError(f"An image run for tier {tier!r} is already in progress")
     balance = wallet_service.get_or_create_wallet(db, user_id).balance
-    needed = max(MIN_BALANCE_TO_REQUEST, quote.credits)
-    if balance < needed:
+    if quote.credits > balance:
         raise InsufficientCreditsError(
-            f"You need at least {needed} credit(s) to generate images (balance {balance})."
+            f"You need {quote.credits} credit(s) to generate more images (balance {balance})."
         )
 
 
-def charge_batch(
-    db: Session,
-    *,
-    user_id: uuid.UUID,
-    draft_id: uuid.UUID,
-    role: str,
-    batch_number: int,
-    credits: int,
-    passed_count: int,
-) -> bool:
-    """Spends `credits` for a batch, only if at least one candidate passed
-    and the batch isn't free. Idempotent per (draft, role, batch_number)
-    through spend()'s lock-then-check key. Returns True when a charge was
-    made or already existed under the key. Raises InsufficientCreditsError
-    (nothing written) when the balance can't cover it. Caller commits."""
-    if passed_count <= 0 or credits <= 0:
-        return False
-    key = image_regen_key(draft_id, role, batch_number)
-    wallet_service.spend(db, user_id, credits, IMAGE_REGEN_REASON, idempotency_key=key)
-    logger.info(
-        "image batch charged",
-        extra={
-            "event": "image_gen.charged",
-            "user_id": str(user_id),
-            "draft_id": str(draft_id),
-            "role": role,
-            "credits": credits,
-            "batch_number": batch_number,
-        },
-    )
-    return True
+# --- locked start / settle ---
 
 
-# --- locked settle (used by the T3.4 queue task) ---
-
-
-def _lock_draft(db: Session, draft_id: uuid.UUID) -> ProjectDraft:
-    return db.query(ProjectDraft).filter(ProjectDraft.id == draft_id).with_for_update().populate_existing().one()
+def _lock_project(db: Session, project_id: uuid.UUID) -> Project:
+    return db.query(Project).filter(Project.id == project_id).with_for_update().populate_existing().one()
 
 
 def _lock_wallet(db: Session, user_id: uuid.UUID) -> None:
-    # Serializes settles across the user's drafts too, so the daily free cap
-    # holds when two drafts (one per kind) settle at the same moment.
     wallet_service.get_or_create_wallet(db, user_id)
     db.query(CreditWallet).filter(CreditWallet.user_id == user_id).with_for_update().one()
 
 
-def _reload_batch(db: Session, batch_id: uuid.UUID) -> ImageBatch:
-    return db.query(ImageBatch).filter(ImageBatch.id == batch_id).populate_existing().one()
+def start_run(
+    db: Session, *, project: Project, tier: str, user_id: uuid.UUID, roles: Sequence[str]
+) -> RunQuote:
+    """Locks the project row, re-checks purchase / active run / balance,
+    assigns `run_number = max + 1` and inserts one queued row per role with
+    the quote. Raises TierNotPurchasedError, ImageRunActiveError or
+    InsufficientCreditsError with nothing written. Caller commits."""
+    if not roles:
+        raise ValueError("an image run needs at least one role")
+    locked = _lock_project(db, project.id)
+    _require_purchased(db, locked, tier)
+    quote = _quote(db, locked.id, tier)
+    check_can_start(db, user_id, locked.id, tier, quote)
+    for role in roles:
+        db.add(
+            ImageBatch(
+                user_id=user_id,
+                project_id=locked.id,
+                tier=tier,
+                run_number=quote.run_number,
+                quoted_credits=quote.credits,
+                role=role,
+                status="queued",
+            )
+        )
+    db.flush()
+    logger.info(
+        "image run started",
+        extra={
+            "event": "image_gen.run_started",
+            "project_id": str(locked.id),
+            "tier": tier,
+            "run_number": quote.run_number,
+            "included": quote.included,
+            "quoted_credits": quote.credits,
+        },
+    )
+    return quote
 
 
-def settle_batch(db: Session, *, batch_id: uuid.UUID, passed_count: int, now: datetime) -> SettleResult | None:
-    """Decides and applies the charge for a finished draft batch, under a
-    row lock on the draft (then the wallet). See the module docstring for
-    the call order. Returns None when nothing passed (no charge, no free
-    batch used, batch untouched). A batch already `succeeded` is returned
-    as `already_settled` without a second charge. Caller commits."""
+def settle_run(
+    db: Session, *, project_id: uuid.UUID, tier: str, run_number: int, passed_count: int, now: datetime
+) -> SettleResult | None:
+    """Decides and applies the charge for a finished run (see the module
+    docstring). Returns None when nothing passed (nothing written). Raises
+    InsufficientCreditsError with nothing written. Caller commits."""
     if passed_count <= 0:
         return None
 
-    batch = _reload_batch(db, batch_id)
-    if batch.draft_id is None:
-        raise ValueError(f"image batch {batch_id} has no draft; section images are not charged here")
-    draft = _lock_draft(db, batch.draft_id)
-    _lock_wallet(db, batch.user_id)
-    batch = _reload_batch(db, batch_id)
+    _lock_project(db, project_id)
+    rows = _run_rows(db, project_id, tier, run_number)
+    if not rows:
+        raise ValueError(f"no image run {run_number} for project {project_id} tier {tier!r}")
+    user_id = rows[0].user_id
+    _lock_wallet(db, user_id)
+    rows = _run_rows(db, project_id, tier, run_number)
 
-    prior = count_succeeded_batches_for_role(db, draft.id, batch.role, exclude_batch_id=batch.id)
-    batch_number = prior + 1
-    if batch.status == "succeeded":
-        return SettleResult(
-            charged=batch.charged_credits > 0,
-            is_free=batch.is_free,
-            credits=batch.charged_credits,
-            batch_number=batch_number,
-            already_settled=True,
-        )
-
-    charge = _decide(db, user_id=batch.user_id, draft_id=draft.id, role=batch.role, now=now, exclude_batch_id=batch.id)
-    charged = charge_batch(
-        db,
-        user_id=batch.user_id,
-        draft_id=draft.id,
-        role=batch.role,
-        batch_number=batch_number,
-        credits=charge.credits,
-        passed_count=passed_count,
+    decided = decide_run_charge(
+        count_succeeded_runs_before(db, project_id, tier, run_number),
+        cost_settings_service.get_image_regen_credits(db=db),
     )
+    quoted = rows[0].quoted_credits
+    credits = decided.credits if quoted is None else min(decided.credits, max(0, quoted))
 
-    batch.status = "succeeded"
-    batch.is_free = charge.is_free
-    batch.charged_credits = charge.credits if charged else 0
-    batch.finished_at = now
-    if charge.is_free:
-        draft.free_batches_used = (draft.free_batches_used or 0) + 1
-    else:
-        draft.paid_batches_used = (draft.paid_batches_used or 0) + 1
+    charged = False
+    if credits > 0:
+        wallet_service.spend(
+            db,
+            user_id,
+            credits,
+            IMAGE_REGEN_REASON,
+            related_project_id=project_id,
+            idempotency_key=image_regen_key(project_id, tier, run_number),
+        )
+        charged = True
+
+    for i, row in enumerate(rows):
+        row.is_free = decided.included
+        row.charged_credits = credits if i == 0 else 0
+        if row.finished_at is None:
+            row.finished_at = now
     db.flush()
-    return SettleResult(charged=charged, is_free=charge.is_free, credits=batch.charged_credits, batch_number=batch_number)
+
+    if charged:
+        logger.info(
+            "image run charged",
+            extra={
+                "event": "image_gen.charged",
+                "user_id": str(user_id),
+                "project_id": str(project_id),
+                "tier": tier,
+                "run_number": run_number,
+                "credits": credits,
+            },
+        )
+    return SettleResult(charged=charged, included=decided.included, credits=credits, run_number=run_number)

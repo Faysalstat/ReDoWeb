@@ -10,7 +10,6 @@ Image-batch request/poll routes are T3.4, submit is T4.7.
 """
 
 import uuid
-from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
@@ -33,7 +32,7 @@ from ..schemas.draft import (
     IndustriesResponse,
     IndustryItem,
 )
-from ..services import brand_assets_service, cost_settings_service, draft_service, image_credit_service
+from ..services import brand_assets_service, draft_service
 
 router = APIRouter(prefix="/api/v1", tags=["drafts"])
 
@@ -49,11 +48,8 @@ def _load(db: Session, draft_id: uuid.UUID, user: User, *, for_write: bool = Fal
         raise HTTPException(status_code=410, detail="This draft has expired -- start the wizard again")
 
 
-def _response(db: Session, draft: ProjectDraft, now: datetime | None = None) -> DraftResponse:
-    now = now or draft_service.utcnow()
+def _response(db: Session, draft: ProjectDraft) -> DraftResponse:
     batches = draft_service.draft_batches(db, draft)
-    cap = cost_settings_service.get_image_free_batches_per_day(db=db)
-    used = image_credit_service.count_free_batches_today(db, draft.user_id, now)
     return DraftResponse(
         draft_id=str(draft.id),
         kind=draft.kind,
@@ -74,7 +70,6 @@ def _response(db: Session, draft: ProjectDraft, now: datetime | None = None) -> 
             )
             for batch in batches
         ],
-        free_batches_left_today=max(0, cap - used),
         expires_at=draft.expires_at,
         submitted_project_id=str(draft.submitted_project_id) if draft.submitted_project_id else None,
         missing_fields=draft_service.missing_fields(draft),

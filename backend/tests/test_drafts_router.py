@@ -142,7 +142,7 @@ def test_create_sets_expiry_from_settings(client, users, factory):
     if expires.tzinfo is None:
         expires = expires.replace(tzinfo=timezone.utc)
     assert timedelta(days=3) - timedelta(minutes=1) < expires - before < timedelta(days=3, minutes=1)
-    assert body["free_batches_left_today"] == 3
+    assert "free_batches_left_today" not in body  # R2: no free draft batches
     assert set(body["missing_fields"]) == {"business_name", "industry", "description", "services", "style_card"}
 
 
@@ -295,7 +295,7 @@ def test_expired_draft_410_then_reset_on_resume(client, users, factory, storage)
     assert client.get(url).status_code == 200
 
 
-def test_reset_hides_old_batches_but_credits_still_count_them(client, users, factory, storage):
+def test_reset_hides_old_batches(client, users, factory, storage):
     me, _ = users
     draft_id = _create(client, me)
     url = f"/api/v1/drafts/{draft_id}"
@@ -311,7 +311,6 @@ def test_reset_hides_old_batches_but_credits_still_count_them(client, users, fac
     )
     body = client.get(url).json()
     assert [b["passed_count"] for b in body["batches"]] == [1]
-    assert body["free_batches_left_today"] == 2
 
     with factory() as db:
         draft = db.get(ProjectDraft, uuid.UUID(draft_id))
@@ -320,21 +319,11 @@ def test_reset_hides_old_batches_but_credits_still_count_them(client, users, fac
     body = client.post("/api/v1/drafts", json={"kind": "new"}).json()
     assert body["draft_id"] == draft_id
     assert body["batches"] == []
-    # The old free batch still uses up today's allowance.
-    assert body["free_batches_left_today"] == 2
 
     # Even if the old file were back on disk, the old candidate is not selectable/servable.
     _write_candidate(storage, draft_id, "logo-old-1.png")
     assert client.post(f"{url}/select", json={"role": "logo", "candidate_id": "old1"}).status_code == 404
     assert client.get(f"{url}/images/old1").status_code == 404
-
-    # Credit decisions read every row: the old succeeded logo batch means the
-    # next logo batch is not "first for role", so it is paid.
-    from app.services import image_credit_service
-
-    with factory() as db:
-        quote = image_credit_service.quote_batch(db, me, uuid.UUID(draft_id), "logo", datetime.now(timezone.utc))
-    assert quote.is_free is False
 
     # A batch from the new lifecycle (server-default created_at) is visible.
     new_path = _write_candidate(storage, draft_id, "logo-new-1.png")

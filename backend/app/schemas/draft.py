@@ -198,7 +198,6 @@ class DraftResponse(BaseModel):
     selected_logo_id: str | None = None
     selected_hero_id: str | None = None
     batches: list[DraftBatchSummary] = []
-    free_batches_left_today: int
     expires_at: datetime
     submitted_project_id: str | None = None
     missing_fields: list[str] = []

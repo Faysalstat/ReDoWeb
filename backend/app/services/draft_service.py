@@ -20,9 +20,9 @@ one in place: answers and selections are cleared, its folder is deleted
 start of the current draft lifecycle**, not the row's first insert. The
 draft response, select and image serving only consider batches created at
 or after it (`draft_batches`), so pre-reset batches, whose files are gone,
-are hidden. Those rows are kept for audit and image_credit_service still
-counts ALL of them, so a reset never hands out another "first batch free"
-for the same draft or extra free batches for the day.
+are hidden. Those rows are kept for audit. Since R2, image runs are
+post-purchase and per project/tier (image_credit_service); draft batches
+are never charged or counted for credits.
 `expires_at` is set at creation/reset only; saving answers does not extend it.
 """
 
@@ -161,8 +161,7 @@ def in_current_lifecycle(draft: ProjectDraft, batch: ImageBatch) -> bool:
 
 
 def draft_batches(db: Session, draft: ProjectDraft) -> list[ImageBatch]:
-    """This draft's batches from the current lifecycle only. Credit counting
-    does NOT use this; it reads every row (image_credit_service)."""
+    """This draft's batches from the current lifecycle only."""
     rows = (
         db.query(ImageBatch)
         .filter(ImageBatch.draft_id == draft.id)
