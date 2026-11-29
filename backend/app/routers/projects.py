@@ -14,6 +14,7 @@ from ..auth.dependencies import get_current_user
 from ..config import get_settings
 from ..db.session import get_db
 from ..models import Blueprint, GenerationJob, Project, SubmissionLog, User
+from ..rate_limit import client_ip as request_client_ip
 from ..rate_limit import limiter
 from ..schemas.crawl import CrawlRequest
 from ..schemas.draft import NewSiteAnswers
@@ -181,7 +182,9 @@ def _create_project(
 
 
 def _client_ip(request: Request) -> str | None:
-    return request.client.host if request.client else None
+    # Same helper as the rate-limit key; with the default config this is
+    # request.client.host.
+    return request_client_ip(request)
 
 
 def _check_can_submit(db: Session, current_user: User, credits_needed: int) -> None:

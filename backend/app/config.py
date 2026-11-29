@@ -112,6 +112,18 @@ class Settings(BaseSettings):
     # Wizard logo/hero uploads (routers/drafts.py). Separate from submit:
     # a user may re-upload a few times per wizard step.
     rate_limit_draft_upload: str = "20/minute"
+    # Client IP behind a reverse proxy (rate_limit.client_ip), used as the
+    # rate-limit key and as projects.submitted_ip. trusted_proxy_hops is how
+    # many proxies in front of the app append to X-Forwarded-For; the client
+    # is the entry that many places from the right, so anything a client
+    # puts in the header itself is ignored. 0 (default) ignores the header:
+    # the TCP peer is the client, as before. Railway: 1 (docs/RAILWAY.md).
+    # trusted_proxy_cidrs (comma-separated, optional) also requires the TCP
+    # peer to be in one of these networks before the header is read; empty
+    # means any peer, which is only safe when the app can't be reached
+    # except through the proxy.
+    trusted_proxy_hops: int = 0
+    trusted_proxy_cidrs: str = ""
 
     # Cold-start defaults for the cost_settings table (see
     # docs/generation-cost-gate-plan.md) -- a missing row falls back to
