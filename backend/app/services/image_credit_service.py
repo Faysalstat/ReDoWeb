@@ -326,6 +326,7 @@ def start_run(
         "image run started",
         extra={
             "event": "image_gen.run_started",
+            "user_id": str(user_id),
             "project_id": str(locked.id),
             "tier": tier,
             "run_number": quote.run_number,

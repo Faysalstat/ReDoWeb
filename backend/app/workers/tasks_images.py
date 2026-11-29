@@ -53,6 +53,7 @@ from ..ai.openrouter_client import generate_images
 from ..config import get_settings
 from ..db.session import SessionLocal
 from ..models import ImageBatch, Project
+from ..observability import context as log_context
 from ..schemas.draft import NewSiteAnswers
 from ..services import (
     brand_images_service,
@@ -165,6 +166,13 @@ def run_brand_images_task(project_id: str, tier: str, run_number: int) -> dict:
     # Filled once the images exist, so a failure path can still record the
     # usage of the paid calls already made.
     ctx: dict = {}
+    # Every nested line (image_agent, openrouter_client, moderation) carries
+    # the run's correlation fields, also in the role threads below.
+    with log_context.scope(project_id=pid, tier=tier, run_number=run_number):
+        return _run_task(db, pid, tier, run_number, ctx)
+
+
+def _run_task(db, pid: uuid.UUID, tier: str, run_number: int, ctx: dict) -> dict:
     try:
         try:
             return _run(db, pid, tier, run_number, ctx)
@@ -209,13 +217,24 @@ def _run(db, pid: uuid.UUID, tier: str, run_number: int, ctx: dict) -> dict:
     )
     if verdict.usage:
         _record(db, project, moderation_model, "image_moderation", verdict.usage)
+    # One per check, so the refusal rate is refused / checked (by source).
+    logger.info(
+        "image moderation checked",
+        extra=_log_extra("image_gen.moderation_checked", pid, tier, run_number, allowed=verdict.allowed,
+                         source=verdict.source, llm_checked=verdict.llm_checked, model=moderation_model,
+                         cost_usd=verdict.usage.get("cost")),
+    )
     if not verdict.allowed:
         _mark(rows, "refused", datetime.now(timezone.utc), f"refused by moderation ({verdict.source})")
         db.commit()
+        # The matched blocklist term (from the list file) and field, never
+        # the user's text nor the moderation model's reason.
         logger.info(
             "image run refused by moderation",
             extra=_log_extra("image_gen.refused", pid, tier, run_number, source=verdict.source,
-                             model=moderation_model, llm_checked=verdict.llm_checked),
+                             model=moderation_model, llm_checked=verdict.llm_checked,
+                             blocklist_term=verdict.blocklist_term, matched_field=verdict.matched_field,
+                             user_id=str(project.user_id)),
         )
         return {"status": "refused", "source": verdict.source}
 
@@ -258,7 +277,10 @@ def _generate(
     )
     # Roles in parallel so a run stays near PRD §7's ~2 min.
     with ThreadPoolExecutor(max_workers=max(1, len(jobs))) as pool:
-        futures = {role: pool.submit(image_agent.run_batch, role, brief, **common, **kw) for role, kw in jobs.items()}
+        futures = {
+            role: log_context.submit_with_context(pool, _run_role, role, brief, **common, **kw)
+            for role, kw in jobs.items()
+        }
     results, error = {}, None
     for role, future in futures.items():
         try:
@@ -269,6 +291,12 @@ def _generate(
     if error is not None:
         raise error
     return results
+
+
+def _run_role(role: str, brief, **kw):
+    """One role's batch in a pool thread, its lines tagged with the role."""
+    with log_context.scope(role=role):
+        return image_agent.run_batch(role, brief, **kw)
 
 
 def _finish(db, project, tier: str, run_number: int, ctx: dict, project_root: Path) -> dict:
@@ -304,7 +332,7 @@ def _finish(db, project, tier: str, run_number: int, ctx: dict, project_root: Pa
         _remove_run_dir(project_root, tier, run_number)
         logger.warning(
             "image run not charged: balance too low at settlement",
-            extra=_log_extra("image_gen.insufficient_credits", pid, tier, run_number),
+            extra=_log_extra("image_gen.insufficient_credits", pid, tier, run_number, user_id=str(project.user_id)),
         )
         return {"status": "failed", "error": INSUFFICIENT_ERROR}
 
@@ -321,13 +349,14 @@ def _finish(db, project, tier: str, run_number: int, ctx: dict, project_root: Pa
             "image role finished",
             extra=_log_extra("image_gen.role_finished", pid, tier, run_number, role=role, model=model,
                              status=batch.status, passed=batch.passed_count, requested=batch.requested,
-                             cost_usd=batch.generation_usage.get("cost"), qc_cost_usd=batch.qc_usage.get("cost")),
+                             cost_usd=batch.generation_usage.get("cost"), qc_model=qc_model,
+                             qc_cost_usd=batch.qc_usage.get("cost")),
         )
     _record_batch_usage(db, ctx)
     _commit_with_usage(db, ctx)
     logger.info(
         "image run finished",
-        extra=_log_extra("image_gen.run_finished", pid, tier, run_number, passed=passed,
+        extra=_log_extra("image_gen.run_finished", pid, tier, run_number, user_id=str(project.user_id), passed=passed,
                          charged=bool(settled and settled.charged), credits=settled.credits if settled else 0,
                          included=bool(settled and settled.included)),
     )

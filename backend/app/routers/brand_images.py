@@ -224,7 +224,7 @@ def select_brand_image(
     repeatable; 409 while a build of the project may still be writing."""
     project = _owned_purchased_project(db, project_id, tier, current_user)
     try:
-        brand_images_service.select(
+        changed = brand_images_service.select(
             db, project, tier, payload.role, payload.candidate_id, _project_root(project)
         )
     except brand_images_service.SwitchBlockedError:
@@ -237,10 +237,23 @@ def select_brand_image(
         db.rollback()
         logger.exception(
             "Brand image switch failed",
-            extra={"event": "brand_swap.select_failed", "project_id": str(project.id), "tier": tier},
+            extra={"event": "brand_swap.select_failed", "project_id": str(project.id), "tier": tier,
+                   "role": payload.role},
         )
         raise
+    applied = None
+    if changed is not None:
+        applied = {"candidate_id": changed.candidate_id or "original", "version": changed.version}
     db.commit()
+    if applied is not None:
+        # One line per user switch, after the commit (the lower-level
+        # brand_swap.applied also fires when a full-site / SEO build
+        # re-applies the choice, so it can't count switches).
+        logger.info(
+            "Brand image selected",
+            extra={"event": "image_gen.applied", "user_id": str(current_user.id), "project_id": str(project.id),
+                   "tier": tier, "role": payload.role, **applied},
+        )
     return _response(db, project, tier)
 
 

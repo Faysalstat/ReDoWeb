@@ -36,7 +36,9 @@ Two layers:
    `openrouter_client.vision_json_chat`. It is **fail-open**: if the call
    raises (OpenRouterError or anything else) or returns something that isn't
    `{"allowed": <bool>, ...}`, the request is allowed with `checked=False` and
-   `image_gen.precheck_failed` is logged. Reason: a flaky or misbehaving
+   `image_gen.precheck_failed` is logged with the failure kind only (the
+   exception type / the reply's shape), never the exception text or the
+   reply, which can quote the user's input. Reason: a flaky or misbehaving
    moderation model must not block every legitimate user, and the image
    prompt itself still carries the code-enforced "original design, no
    existing brand marks" rules (FR-P2-34). The blocklist still applies
@@ -151,6 +153,10 @@ class ModerationResult:
     detail: str | None = None  # internal only (logs), never shown to the user
     llm_checked: bool = False
     usage: dict = field(default_factory=dict)
+    # Blocklist refusals only: the matched term (as written in blocklist.txt,
+    # never the user's text) and the field it hit, for tuning the list.
+    blocklist_term: str | None = None
+    matched_field: Literal["name", "description", "notes"] | None = None
 
 
 def normalize(text: str) -> str:
@@ -249,6 +255,26 @@ Reply with a JSON object only: {"allowed": true or false, "reason": "<short reas
 ChatFn = Callable[..., tuple[dict, dict]]
 
 
+def _call_failure_kind(exc: Exception) -> str:
+    """The failure kind only: the exception text may quote the request or
+    the reply, which carry the user's business name / description / notes."""
+    status = getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
+    kind = f"call failed ({type(exc).__name__})"
+    return f"{kind}, status {status}" if isinstance(status, int) else kind
+
+
+def _malformed_kind(parsed) -> str:
+    """The reply's shape only, never its values: the expected keys present
+    (other keys are only counted, a model-made key could hold user text)
+    and the type of `allowed`."""
+    if isinstance(parsed, dict):
+        known = sorted(k for k in ("allowed", "reason") if k in parsed)
+        other = len(parsed) - len(known)
+        allowed_type = type(parsed["allowed"]).__name__ if "allowed" in parsed else "missing"
+        return f"malformed response (keys=[{', '.join(known)}], other_keys={other}, allowed={allowed_type})"
+    return f"malformed response (type={type(parsed).__name__})"
+
+
 def _precheck_failed(reason: str, model: str) -> PrecheckResult:
     logger.warning(
         "image moderation pre-check failed, allowing (fail-open): %s",
@@ -278,10 +304,10 @@ def llm_precheck(
     try:
         parsed, usage = chat(PRECHECK_SYSTEM_PROMPT, user_text, [], model=model)
     except Exception as exc:  # fail-open on any call failure, OpenRouterError included
-        return _precheck_failed(f"{type(exc).__name__}: {str(exc)[:MAX_DETAIL_CHARS]}", model)
+        return _precheck_failed(_call_failure_kind(exc), model)
 
     if not isinstance(parsed, dict) or not isinstance(parsed.get("allowed"), bool):
-        return _precheck_failed(f"malformed response: {str(parsed)[:MAX_DETAIL_CHARS]}", model)
+        return _precheck_failed(_malformed_kind(parsed), model)
 
     usage = usage if isinstance(usage, dict) else {}
     if parsed["allowed"]:
@@ -300,11 +326,12 @@ def moderate(
     chat: ChatFn = vision_json_chat,
 ) -> ModerationResult:
     """Blocklist first (no LLM call when it hits), then the fail-open pre-check."""
-    for text, is_name in ((name, True), (description, False), (notes, False)):
+    for text, is_name, field_name in ((name, True, "name"), (description, False, "description"), (notes, False, "notes")):
         term = blocklist_hit(text or "", is_name=is_name)
         if term is not None:
             return ModerationResult(
-                allowed=False, reason=REFUSAL_MESSAGE, source="blocklist", detail=f"blocklist: {term}"
+                allowed=False, reason=REFUSAL_MESSAGE, source="blocklist", detail=f"blocklist: {term}",
+                blocklist_term=term, matched_field=field_name,
             )
 
     pre = llm_precheck(name, description, notes, model=model, chat=chat)

@@ -62,6 +62,52 @@ To add a field to one line, use `logger.info("…", extra={"event": "x.y", "dura
 | `billing.reconciled` / `billing.reconcile_error` / `billing.reconcile_run` | workers/billing_reconcile: a stale pending purchase resolved / couldn't be checked / run summary | INFO / WARNING |
 | *(SEO job lines)* | `services/job_progress.py` (`app.jobs` logger) | as before |
 
+#### Phase 2 events (added 2026-11-29, T3.5)
+
+**Generate logo & hero** (`image_gen.*`). The run task (`workers/tasks_images.py`) opens a scope with `project_id`, `tier` and `run_number`, and each role thread adds `role`. So every nested line also carries them, including lines from `image_agent`, `openrouter_client` and moderation, and the `ai.call.*` lines of the image requests. No line carries the image prompt, the brief text (business name, description, style notes) or the moderation model's reason.
+
+| event | where | level |
+|---|---|---|
+| `image_gen.run_started` | image_credit_service.start_run: user_id, project_id, tier, run_number, included, quoted_credits | INFO |
+| `image_gen.run_stale` | image_credit_service.expire_stale_runs: run_numbers expired as stale | WARNING |
+| `image_gen.moderation_checked` | tasks_images: one per run, with allowed, source (`blocklist`/`llm`/null), llm_checked, model, cost_usd. **Refusal rate = `refused` ÷ `moderation_checked`** | INFO |
+| `image_gen.refused` | tasks_images: source `blocklist` or `llm`, model, llm_checked, user_id. For blocklist hits only: `blocklist_term` (the term as written in `blocklist.txt`) and `matched_field` (`name`/`description`/`notes`), for tuning the list | INFO |
+| `image_gen.precheck_failed` | image_moderation: the LLM pre-check failed and the request was allowed (fail-open). model, error = the failure kind only (`call failed (<ExceptionType>)[, status N]` or `malformed response (…shape…)`), never the exception text or the reply | WARNING |
+| `image_gen.run_generating` | tasks_images: roles, model | INFO |
+| `image_gen.call_completed` | openrouter_client.generate_images: model, requested, returned, refused, failed_requests, finish_reasons, cost_usd, aspect_ratio | INFO |
+| `image_gen.call_failed` | openrouter_client.generate_images: every request failed. model, requested, error (≤500 chars) | WARNING |
+| `image_gen.image_ignored` | openrouter_client: images dropped from a response (reasons, e.g. a remote URL that is never fetched) | WARNING |
+| `image_gen.qc_failed` / `image_gen.qc_malformed` | image_agent: QC call failed / unusable reply, so the candidate is not passed. role, model, error | WARNING |
+| `image_gen.batch_completed` | image_agent.run_batch: role, model, requested, passed, status, rejected, generation_calls, qc_calls, cost_usd | INFO |
+| `image_gen.role_finished` | tasks_images: role, model, qc_model, status, passed, requested, cost_usd, qc_cost_usd | INFO |
+| `image_gen.charged` | image_credit_service.settle_run: user_id, credits (ledger key `image_regen:{project}:{tier}:{run}`) | INFO |
+| `image_gen.insufficient_credits` | tasks_images: the balance was too low at settlement, so the run failed uncharged. user_id | WARNING |
+| `image_gen.run_finished` | tasks_images: user_id, passed (logo + hero), charged, credits, included | INFO |
+| `image_gen.run_skipped` | tasks_images: rows no longer queued, or expired while running (statuses) | WARNING |
+| `image_gen.run_failed` / `image_gen.run_mark_failed` | tasks_images: unexpected error (traceback) / couldn't mark the rows failed | ERROR |
+| `image_gen.sections_applied` / `sections_skipped` / `sections_failed` | new sites: section images auto-applied (dirs) / not applied while a build runs / apply failed (never fails the run) | INFO / INFO / WARNING |
+| `image_gen.applied` | routers/brand_images select: **one per user switch**, after the commit. user_id, project_id, tier, role, candidate_id (or `original`), version | INFO |
+| `brand_swap.applied` / `brand_swap.restored` | brand_swap_service: files swapped / restored (project_id, tier, role, version, dirs). `applied` also fires when a full-site/SEO build re-applies the choice, so count switches with `image_gen.applied` | INFO |
+| `brand_swap.reapply_failed` | brand_swap_service: re-apply after a full-site/SEO build failed (the build stays succeeded) | WARNING |
+| `brand_swap.select_failed` | routers/brand_images: unexpected error during a switch. project_id, tier, role (traceback) | ERROR |
+
+Usage rows (`token_usage_logs.purpose`): `image_generation`, `image_qc` and `image_moderation`. The wizard's blueprint call logs `blueprint_extraction`, the same as a redesign.
+
+**Design a new website** (`brief.*`) and the rest:
+
+| event | where | level |
+|---|---|---|
+| `brief.draft_created` / `draft_resumed` / `draft_reset` / `draft_updated` | draft_service: user_id, draft_id, kind (`draft_updated`: the changed answer *keys*, never their values) | INFO |
+| `brief.draft_image_uploaded` / `draft_image_selected` / `draft_image_cleared` | draft_service: role, bytes / candidate_id / removed_upload | INFO |
+| `brief.submitted` | routers/projects `POST /projects/new-site`: project_id, user_id, draft_id, has_logo, has_hero | INFO |
+| `brief.brand_asset_missing` | draft_service hand-off: a selected logo/hero couldn't be copied (reason = error type) | WARNING |
+| `brief.blueprint_ready` / `brief.blueprint_failed` | workers/tasks_brief: page_count, has_logo, has_hero, cost_gated / failure | INFO / WARNING |
+| `full_site.brief_missing` | tasks_full_site: a new-site project has no wizard brief, so the inner pages are reviewed with an empty one (reason) | WARNING |
+| `storage.draft_cleanup` | storage_cleanup_service: drafts_checked, drafts_cleaned, drafts_skipped_busy, bytes_freed, errors, dry_run | INFO |
+| `storage.cleanup_pass_failed` | workers/storage_cleanup: one cleanup pass raised (pass name; the other passes still run) | ERROR |
+| `admin.phase2_settings_updated` | admin cost-gate config: user_id, the changed setting keys | INFO |
+| `rate_limit.invalid_trusted_proxy_cidr` | rate_limit: an invalid entry in the trusted proxy CIDR setting was ignored (value) | WARNING |
+
 Prompt text never goes into the log stream at INFO. The full model conversation stays in `_debug_trace*.json` next to the generated output.
 
 ## Settings (env vars, `REDOWEBS_` prefix)

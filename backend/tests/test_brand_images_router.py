@@ -303,6 +303,30 @@ def test_select_applies_switches_and_restores_original(env, client):
     assert body["v"] == 3
 
 
+def test_select_logs_one_image_gen_applied_per_switch(env, client, caplog):
+    """T3.5: one `image_gen.applied` per successful switch, after the commit;
+    none for a no-op Original or a refused / failed select."""
+    import logging
+
+    caplog.set_level(logging.INFO)
+    _purchase(env)
+    _add_run(env)
+
+    def applied():
+        return [r for r in caplog.records if getattr(r, "event", None) == "image_gen.applied"]
+
+    client.post(f"{BASE}/select", json={"role": "logo", "candidate_id": "logo1a"})
+    client.post(f"{BASE}/select", json={"role": "logo", "candidate_id": None})
+    client.post(f"{BASE}/select", json={"role": "logo", "candidate_id": None})  # no-op
+    client.post(f"{BASE}/select", json={"role": "hero", "candidate_id": None})  # no-op, no row
+    assert client.post(f"{BASE}/select", json={"role": "logo", "candidate_id": "logo1b"}).status_code == 404
+
+    events = applied()
+    assert [(r.role, r.candidate_id, r.version) for r in events] == [("logo", "logo1a", 1), ("logo", "original", 2)]
+    for r in events:
+        assert (r.project_id, r.tier, r.user_id) == (str(PID), TIER, str(env.me))
+
+
 def test_select_original_without_any_switch_writes_nothing(env, client):
     _purchase(env)
     resp = client.post(f"{BASE}/select", json={"role": "hero", "candidate_id": None})

@@ -178,6 +178,33 @@ def test_precheck_fails_open_on_malformed_json(response, caplog):
     assert any(getattr(r, "event", None) == "image_gen.precheck_failed" for r in caplog.records)
 
 
+class _StatusError(OpenRouterError):
+    status_code = 429
+
+
+@pytest.mark.parametrize(
+    "chat, expected",
+    [
+        (FakeChat(exc=OpenRouterError("HTTP 500: echo MARKER-PII Bob's Bakery 555-0100")), "call failed (OpenRouterError)"),
+        (FakeChat(exc=_StatusError("rate limited MARKER-PII")), "call failed (_StatusError), status 429"),
+        (FakeChat(exc=ValueError("MARKER-PII")), "call failed (ValueError)"),
+        (FakeChat({"allowed": "maybe", "reason": "MARKER-PII at 12 Elm St"}),
+         "malformed response (keys=[allowed, reason], other_keys=0, allowed=str)"),
+        (FakeChat({"MARKER-PII": 1}), "malformed response (keys=[], other_keys=1, allowed=missing)"),
+        (FakeChat(["MARKER-PII"]), "malformed response (type=list)"),
+        (FakeChat("MARKER-PII"), "malformed response (type=str)"),
+    ],
+)
+def test_precheck_failed_logs_only_the_failure_kind(chat, expected, caplog):
+    with caplog.at_level(logging.DEBUG):
+        res = mod.llm_precheck("MARKER-PII name", "MARKER-PII desc", "MARKER-PII notes", model="m", chat=chat)
+    assert res.allowed is True and res.checked is False
+    (record,) = [r for r in caplog.records if getattr(r, "event", None) == "image_gen.precheck_failed"]
+    assert record.error == expected and expected in record.getMessage()
+    for r in caplog.records:
+        assert "MARKER-PII" not in r.getMessage() + str(r.__dict__)
+
+
 # --- moderate ---------------------------------------------------------------
 
 

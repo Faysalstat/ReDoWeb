@@ -127,8 +127,9 @@ def select(
     """Applies a candidate (or Original when `candidate_id` is None) to the
     tier's output. Takes tier_lock before anything else, then the selection
     row lock. Raises SwitchBlockedError, CandidateNotFoundError or
-    BrandSwapError. Going back to Original when nothing is applied is a
-    no-op (returns the row or None, writes nothing). Caller commits."""
+    BrandSwapError. Returns the changed selection row. Going back to
+    Original when nothing is applied is a no-op (returns None, writes
+    nothing). Caller commits."""
     if role not in SWAP_ROLES:
         raise BrandSwapError("Invalid role.")
     now = now or datetime.now(timezone.utc)
@@ -152,7 +153,7 @@ def select(
         .one_or_none()
     )
     if candidate_id is None and (row is None or row.candidate_id is None):
-        return row
+        return None
     if row is None:
         row = BrandImageSelection(project_id=project.id, tier=tier, role=role, version=0)
         db.add(row)

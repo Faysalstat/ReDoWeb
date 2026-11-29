@@ -15,6 +15,7 @@ import httpx
 from PIL import Image
 
 from ..config import get_settings
+from ..observability.context import submit_with_context
 from .errors import OpenRouterError
 
 logger = logging.getLogger("app.ai.openrouter")
@@ -623,7 +624,9 @@ def generate_images(
     failures: list[Exception] = []
     workers = min(n, IMAGE_MAX_CONCURRENCY)
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = [pool.submit(chat_completion, payload, timeout) for _ in range(n)]
+        # submit_with_context: the ai.call.* lines keep project_id / tier /
+        # run_number / role (docs/LOGGING.md, thread pools).
+        futures = [submit_with_context(pool, chat_completion, payload, timeout) for _ in range(n)]
         for future in futures:
             try:
                 responses.append(future.result())
