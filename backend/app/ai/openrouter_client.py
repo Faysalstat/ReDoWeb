@@ -1,11 +1,14 @@
 import base64
+import binascii
 import concurrent.futures
 import io
 import itertools
 import json
 import logging
 import mimetypes
+import re
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import httpx
@@ -400,3 +403,287 @@ def chat_completion(payload: dict, timeout: float = 120.0) -> dict:
     data = response.json()
     _log_call_finished("chat_completion", call_num, model, started, data, **call_fields)
     return data
+
+
+# --- Image generation (Phase 2, FR-P2-26) ------------------------------------
+
+# The TokenUsageLog purpose for every image call. Logging usage is the
+# caller's job (same as chat_completion / vision_json_chat); this constant
+# keeps the label in one place. cost_estimation_service only calibrates on
+# purpose == "generation", so image spend stays out of the cost gate
+# (FR-P2-40).
+IMAGE_GENERATION_PURPOSE = "image_generation"
+
+# Only raster formats Pillow re-encodes safely. SVG is never accepted
+# (it would be served from the app's origin via /preview), GIF neither.
+ALLOWED_IMAGE_MIME_TYPES = frozenset({"image/png", "image/jpeg", "image/webp"})
+_MIME_ALIASES = {"image/jpg": "image/jpeg", "image/pjpeg": "image/jpeg"}
+
+# Per-request network timeout; _post_with_hard_deadline adds its margin on
+# top, so one image call can never take longer than ~2 min (PRD §7).
+DEFAULT_IMAGE_TIMEOUT_SECONDS = 90.0
+# One image per request (as the trial script does); n requests run in
+# parallel, at most this many at once.
+IMAGE_MAX_CONCURRENCY = 4
+
+_ASPECT_RATIO_RE = re.compile(r"^\d{1,2}:\d{1,2}$")
+_DATA_URL_RE = re.compile(r"^data:([a-zA-Z0-9.+/-]+);base64,(.*)$", re.DOTALL)
+_DATA_URL_IN_TEXT_RE = re.compile(r"data:image/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+")
+
+
+@dataclass
+class GeneratedImage:
+    data: bytes
+    mime_type: str
+
+
+@dataclass
+class ImageGenerationResult:
+    """What generate_images returns. `images` may be shorter than
+    `requested` (or empty): `refused` is True when no request produced an
+    image even though at least one request completed, i.e. the model
+    answered with text only / a content filter / an unexpected shape. That
+    is a model outcome, not a transport error (those raise OpenRouterError
+    when every request failed), and callers map it to "refused, not
+    charged" (FR-P2-35)."""
+
+    model: str
+    requested: int
+    images: list[GeneratedImage] = field(default_factory=list)
+    # Summed over completed requests: prompt_tokens, completion_tokens and
+    # cost (USD as reported by OpenRouter; None if no response carried it).
+    usage: dict = field(default_factory=dict)
+    finish_reasons: list = field(default_factory=list)
+    # Text the model returned instead of / alongside the image (refusals),
+    # truncated. Never shown to the user verbatim.
+    text_replies: list[str] = field(default_factory=list)
+    # Images in the response that were dropped (http URL, bad base64,
+    # disallowed mime), with the reason. For logs/debugging.
+    ignored: list[str] = field(default_factory=list)
+    # Per-request transport errors when some (not all) requests failed.
+    errors: list[str] = field(default_factory=list)
+
+    @property
+    def refused(self) -> bool:
+        return not self.images
+
+
+def _decode_image_url(url, ignored: list[str]) -> GeneratedImage | None:
+    """Decodes one base64 `data:` URL. Anything else is dropped and noted in
+    `ignored`. Remote http(s) URLs are never fetched: the URL comes from a
+    model response, and fetching it from the server would be an SSRF
+    vector, so it counts as "no image"."""
+    if not isinstance(url, str) or not url:
+        ignored.append("empty image url")
+        return None
+    if url.startswith(("http://", "https://")):
+        ignored.append("remote image url not fetched")
+        return None
+    match = _DATA_URL_RE.match(url.strip())
+    if not match:
+        ignored.append("not a base64 data url")
+        return None
+    mime = match.group(1).lower()
+    mime = _MIME_ALIASES.get(mime, mime)
+    if mime not in ALLOWED_IMAGE_MIME_TYPES:
+        ignored.append(f"disallowed mime type {mime[:40]}")
+        return None
+    try:
+        raw = base64.b64decode(re.sub(r"\s", "", match.group(2)), validate=True)
+    except (binascii.Error, ValueError):
+        ignored.append("invalid base64")
+        return None
+    if not raw:
+        ignored.append("empty image data")
+        return None
+    return GeneratedImage(data=raw, mime_type=mime)
+
+
+def extract_images(data: dict, ignored: list[str] | None = None) -> list[GeneratedImage]:
+    """Pulls every image out of one chat-completions response. Checks the
+    documented `message.images[].image_url.url` shape first, then content
+    parts carrying an image_url (some providers), then data URLs embedded in
+    a text reply (only when nothing else was found). Tolerant on purpose:
+    the M0 trial's response_shapes.json can only add cases here."""
+    ignored = ignored if ignored is not None else []
+    found: list[GeneratedImage] = []
+
+    def add(url) -> None:
+        image = _decode_image_url(url, ignored)
+        if image is not None:
+            found.append(image)
+
+    for choice in (data or {}).get("choices") or []:
+        if not isinstance(choice, dict):
+            continue
+        message = choice.get("message") or {}
+        for item in message.get("images") or []:
+            if isinstance(item, dict):
+                image_url = item.get("image_url")
+                add(image_url.get("url") if isinstance(image_url, dict) else image_url)
+        content = message.get("content")
+        if isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and part.get("type") in ("image_url", "output_image"):
+                    image_url = part.get("image_url")
+                    add(image_url.get("url") if isinstance(image_url, dict) else (image_url or part.get("url")))
+        elif isinstance(content, str) and not found:
+            for match in _DATA_URL_IN_TEXT_RE.finditer(content):
+                add(match.group(0))
+    return found
+
+
+def _text_reply(data: dict) -> str | None:
+    choices = (data or {}).get("choices") or []
+    message = (choices[0].get("message") or {}) if choices and isinstance(choices[0], dict) else {}
+    parts = []
+    refusal = message.get("refusal")
+    if isinstance(refusal, str) and refusal.strip():
+        parts.append(refusal.strip())
+    content = message.get("content")
+    if isinstance(content, str):
+        text = _DATA_URL_IN_TEXT_RE.sub("[image]", content).strip()
+        if text:
+            parts.append(text)
+    elif isinstance(content, list):
+        text = " ".join(
+            p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text"
+        ).strip()
+        if text:
+            parts.append(text)
+    return " | ".join(parts)[:300] if parts else None
+
+
+def _build_image_payload(
+    prompt: str, model: str, aspect_ratio: str | None, reference_image: Path | None
+) -> dict:
+    if reference_image is not None:
+        # Same content-part shape vision_json_chat uses for input images.
+        # Not exercised by the M0 trial; check it there before relying on it.
+        settings = get_settings()
+        url = _image_to_data_url(reference_image, max_dimension=settings.vision_max_image_dimension)
+        content: str | list = [
+            {"type": "text", "text": prompt},
+            {"type": "image_url", "image_url": {"url": url}},
+        ]
+    else:
+        content = prompt
+    payload: dict = {
+        "model": model,
+        "messages": [{"role": "user", "content": content}],
+        "modalities": ["image", "text"],
+        "usage": {"include": True},
+    }
+    if aspect_ratio:
+        payload["image_config"] = {"aspect_ratio": aspect_ratio}
+    return payload
+
+
+def generate_images(
+    prompt: str,
+    *,
+    model: str,
+    n: int = 1,
+    aspect_ratio: str | None = None,
+    timeout: float = DEFAULT_IMAGE_TIMEOUT_SECONDS,
+    reference_image: Path | None = None,
+) -> ImageGenerationResult:
+    """Generates up to `n` images for one prompt through OpenRouter's
+    chat-completions endpoint (`modalities: ["image","text"]`).
+
+    Each image is its own request through chat_completion, so the existing
+    retry/backoff, hard deadline and ai.call.* logging apply unchanged.
+    OpenRouter's image output has no reliable `n` parameter across models
+    (the M0 trial also does one image per call); the n requests run in
+    parallel, capped at IMAGE_MAX_CONCURRENCY. If one response carries
+    several images, all are kept, up to n in total.
+
+    `aspect_ratio` (e.g. "1:1", "16:9") goes in `image_config.aspect_ratio`.
+    `model` is passed in by the caller (model_config_service.get_image_model);
+    nothing here reads the DB. Usage is returned, not logged to the DB: the
+    caller records it with purpose=IMAGE_GENERATION_PURPOSE.
+
+    Raises OpenRouterError only when every request failed in transport
+    (missing key, HTTP error after retries, deadline). A completed request
+    with no usable image is a refusal (`result.refused`), not an error."""
+    if n < 1:
+        raise ValueError("n must be at least 1")
+    if aspect_ratio is not None and not _ASPECT_RATIO_RE.match(aspect_ratio):
+        raise ValueError(f"Invalid aspect_ratio {aspect_ratio!r}, expected e.g. '16:9'")
+
+    payload = _build_image_payload(prompt, model, aspect_ratio, reference_image)
+    result = ImageGenerationResult(model=model, requested=n)
+    started = time.monotonic()
+
+    responses: list[dict] = []
+    failures: list[Exception] = []
+    workers = min(n, IMAGE_MAX_CONCURRENCY)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [pool.submit(chat_completion, payload, timeout) for _ in range(n)]
+        for future in futures:
+            try:
+                responses.append(future.result())
+            except OpenRouterError as exc:
+                failures.append(exc)
+            except ValueError as exc:  # response body wasn't JSON
+                failures.append(OpenRouterError(f"OpenRouter returned a non-JSON body: {exc}"))
+
+    if not responses:
+        logger.warning(
+            "generate_images: all %d request(s) failed (%s)",
+            n,
+            model,
+            extra={
+                "event": "image_gen.call_failed",
+                "model": model,
+                "requested": n,
+                "error": str(failures[0])[:500] if failures else None,
+            },
+        )
+        raise failures[0]
+
+    prompt_tokens = completion_tokens = 0
+    cost: float | None = None
+    for data in responses:
+        usage = (data or {}).get("usage") or {}
+        prompt_tokens += usage.get("prompt_tokens") or 0
+        completion_tokens += usage.get("completion_tokens") or 0
+        if isinstance(usage.get("cost"), (int, float)):
+            cost = (cost or 0.0) + usage["cost"]
+        choices = (data or {}).get("choices") or []
+        first = choices[0] if choices and isinstance(choices[0], dict) else {}
+        result.finish_reasons.append(first.get("finish_reason"))
+        reply = _text_reply(data)
+        if reply:
+            result.text_replies.append(reply)
+        result.images.extend(extract_images(data, result.ignored))
+    result.images = result.images[:n]
+    result.usage = {"prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens, "cost": cost}
+    result.errors = [str(exc)[:500] for exc in failures]
+
+    if result.ignored:
+        logger.warning(
+            "generate_images: dropped %d image(s) from the response",
+            len(result.ignored),
+            extra={"event": "image_gen.image_ignored", "model": model, "reasons": result.ignored[:10]},
+        )
+    logger.info(
+        "generate_images %s: %d/%d image(s) in %d ms%s",
+        model,
+        len(result.images),
+        n,
+        round((time.monotonic() - started) * 1000),
+        " (refused/no image)" if result.refused else "",
+        extra={
+            "event": "image_gen.call_completed",
+            "model": model,
+            "requested": n,
+            "returned": len(result.images),
+            "refused": result.refused,
+            "failed_requests": len(failures),
+            "finish_reasons": result.finish_reasons,
+            "cost_usd": cost,
+            "aspect_ratio": aspect_ratio,
+        },
+    )
+    return result
