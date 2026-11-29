@@ -45,6 +45,27 @@
       <p class="sub">Blueprint v{{ d.blueprint.version }}{{ d.blueprint.site_name ? ' · ' + d.blueprint.site_name : '' }}</p>
     }
 
+    @if (images()?.brief; as brief) {
+      <p class="display" style="font-size: 20px; margin-top: calc(1.5 * var(--leading)); margin-bottom: var(--space-3)">
+        Brief
+      </p>
+      <div class="job-card">
+        <p class="label" style="display: block; margin-bottom: var(--space-2)">
+          Wizard answers (read-only) · draft lifecycle started {{ brief.created_at | date: 'medium' }} · last saved
+          {{ brief.updated_at | date: 'medium' }}
+        </p>
+        <table class="table brief-table">
+          <tbody>
+            @for (entry of briefEntries(brief.answers); track entry.key) {
+              <tr><td>{{ entry.key }}</td><td>{{ entry.value }}</td></tr>
+            } @empty {
+              <tr><td colspan="2">No answers saved.</td></tr>
+            }
+          </tbody>
+        </table>
+      </div>
+    }
+
     <p class="display" style="font-size: 20px; margin-top: calc(1.5 * var(--leading)); margin-bottom: var(--space-3)">
       Paid tiers
     </p>
@@ -118,6 +139,87 @@
       </div>
     } @empty {
       <p class="sub">No generation jobs yet.</p>
+    }
+
+    <p class="display" style="font-size: 20px; margin-top: calc(1.5 * var(--leading)); margin-bottom: var(--space-3)">
+      Images
+    </p>
+    @if (imagesError()) {
+      <p style="color: var(--color-danger); font-size: 13px">{{ imagesError() }}</p>
+    } @else if (images(); as img) {
+      <div class="row" style="gap: calc(2 * var(--space-4)); margin-bottom: var(--space-3); flex-wrap: wrap">
+        <div class="fact">
+          <span class="fact-label">Image costs (not in generation cost)</span>
+          <span class="fact-value" style="color: var(--color-accent)">{{ formatUsd(img.image_cost_total_usd) }}</span>
+        </div>
+        @for (c of img.image_costs; track c.purpose) {
+          <div class="fact">
+            <span class="fact-label">{{ imagePurposeLabel(c.purpose) }}</span>
+            <span class="fact-value">{{ formatUsd(c.cost_usd) }} · {{ c.call_count }} call(s)</span>
+          </div>
+        }
+      </div>
+
+      @for (t of img.tiers; track t.tier) {
+        <div class="job-card">
+          <div class="row" style="gap: var(--space-2)">
+            <strong>{{ t.tier }}</strong>
+            <app-badge [variant]="statusBadgeVariant(t.status)">{{ t.status }}</app-badge>
+          </div>
+          <p class="sub" style="margin-top: var(--space-2)">
+            Applied:
+            @for (s of t.selections; track s.role) {
+              {{ s.role }} {{ s.candidate_id ?? 'original' }}
+              @if (s.version) { (v{{ s.version }}) }
+              @for (dir of objectEntries(s.dirs); track dir.key) { · {{ dir.key }} {{ dir.value }} }
+              @if (!$last) { ; }
+            }
+          </p>
+
+          @for (run of t.runs; track run.run_number) {
+            <div class="image-run">
+              <div class="row row--between">
+                <div class="row" style="gap: var(--space-2); flex-wrap: wrap">
+                  <strong>Run {{ run.run_number }}</strong>
+                  <app-badge [variant]="statusBadgeVariant(run.status)">{{ run.status }}</app-badge>
+                  @for (r of objectEntries(run.roles); track r.key) {
+                    <span class="label" style="display: inline">{{ r.key }}: {{ r.value }}</span>
+                  }
+                </div>
+                <span class="label" style="display: inline">
+                  {{ run.created_at | date: 'medium' }}{{ run.finished_at ? ' → ' + (run.finished_at | date: 'mediumTime') : '' }}
+                </span>
+              </div>
+              <p class="sub" style="margin-top: var(--space-1)">
+                {{ run.included ? 'Included run' : 'Paid run' }} · quoted {{ run.quoted_credits ?? '—' }} · charged
+                {{ run.charged_credits }} credit(s)
+              </p>
+              @for (e of objectEntries(run.errors); track e.key) {
+                <p style="color: var(--color-danger); font-size: 12px">{{ e.key }}: {{ e.value }}</p>
+              }
+              <div class="candidates">
+                @for (c of run.candidates; track c.candidate_id) {
+                  <div class="candidate" [class.candidate--applied]="c.applied">
+                    @if (thumb(t.tier, c); as src) {
+                      <img [src]="src" [alt]="c.role + ' candidate ' + c.candidate_id" />
+                    } @else {
+                      <div class="candidate__placeholder">{{ c.image_url ? '…' : 'no file' }}</div>
+                    }
+                    <div class="candidate__meta">
+                      <span>{{ c.role }}</span>
+                      <app-badge [variant]="c.passed ? 'success' : 'danger'">{{ c.passed ? 'passed' : 'failed' }}</app-badge>
+                      @if (c.applied) { <app-badge variant="accent">applied</app-badge> }
+                    </div>
+                    <div class="candidate__qc" [title]="c.qc ? (c.qc | json) : ''">{{ qcSummary(c) }}</div>
+                  </div>
+                }
+              </div>
+            </div>
+          }
+        </div>
+      } @empty {
+        <p class="sub">No image runs for this project.</p>
+      }
     }
 
     @if (!d.deleted_at) {

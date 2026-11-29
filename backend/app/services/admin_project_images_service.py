@@ -1,0 +1,75 @@
+"""Admin view of one project's Phase 2 brief and image runs (PRD-phase2
+FR-P2-43 as revised by R2; T8.4). Read-only: nothing here writes.
+
+- the wizard brief (`kind == "new"` only): the project's wizard draft,
+  found the same way the brief stage finds it (tasks_brief._load_draft).
+  `ProjectDraft.created_at` is the start of the current draft lifecycle
+  (reset when an expired draft is resumed), not the first creation time;
+- every image_batches row of the project grouped by tier, in the order
+  brand_images_service.tier_batches uses, and every selection row;
+- image costs: TokenUsageLog `cost_estimate_usd` summed per image purpose.
+  The run task records these rows with `job_id=None` and no tier, so they
+  are project-level only and never part of a generation job's cost.
+"""
+
+import uuid
+from dataclasses import dataclass
+from datetime import datetime
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from ..models import BrandImageSelection, ImageBatch, ProjectDraft, TokenUsageLog
+from ..workers.tasks_brief import _load_draft
+
+IMAGE_PURPOSES = ("image_generation", "image_qc", "image_moderation")
+
+
+@dataclass(frozen=True)
+class ImageCostLine:
+    purpose: str
+    cost_usd: float
+    call_count: int
+
+
+def project_brief(db: Session, project) -> ProjectDraft | None:
+    """The wizard draft of a new site, or None (redesigns, or no draft)."""
+    if getattr(project, "kind", None) != "new":
+        return None
+    try:
+        return _load_draft(db, project)
+    except LookupError:
+        return None
+
+
+def batches_by_tier(db: Session, project_id: uuid.UUID) -> dict[str, list[ImageBatch]]:
+    """tier -> that tier's rows, oldest run first. Pre-R2 rows without a
+    tier are left out (they belong to no purchased tier)."""
+    rows = db.query(ImageBatch).filter(ImageBatch.project_id == project_id, ImageBatch.tier.isnot(None)).all()
+    grouped: dict[str, list[ImageBatch]] = {}
+    for row in sorted(rows, key=lambda r: (r.run_number or 0, r.created_at or datetime.min, str(r.id))):
+        grouped.setdefault(row.tier, []).append(row)
+    return grouped
+
+
+def selections_by_tier(db: Session, project_id: uuid.UUID) -> dict[str, dict[str, BrandImageSelection]]:
+    rows = db.query(BrandImageSelection).filter(BrandImageSelection.project_id == project_id).all()
+    grouped: dict[str, dict[str, BrandImageSelection]] = {}
+    for row in rows:
+        grouped.setdefault(row.tier, {})[row.role] = row
+    return grouped
+
+
+def image_costs(db: Session, project_id: uuid.UUID) -> list[ImageCostLine]:
+    """One line per image purpose (zero when there were no calls)."""
+    rows = db.execute(
+        select(
+            TokenUsageLog.purpose,
+            func.coalesce(func.sum(TokenUsageLog.cost_estimate_usd), 0),
+            func.count(),
+        )
+        .where(TokenUsageLog.project_id == project_id, TokenUsageLog.purpose.in_(IMAGE_PURPOSES))
+        .group_by(TokenUsageLog.purpose)
+    ).all()
+    found = {purpose: (float(cost), int(count)) for purpose, cost, count in rows}
+    return [ImageCostLine(purpose, *found.get(purpose, (0.0, 0))) for purpose in IMAGE_PURPOSES]

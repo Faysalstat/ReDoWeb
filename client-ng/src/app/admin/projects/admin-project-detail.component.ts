@@ -1,6 +1,7 @@
-import { DatePipe } from '@angular/common';
-import { Component, OnInit, signal } from '@angular/core';
+import { DatePipe, JsonPipe } from '@angular/common';
+import { Component, OnDestroy, OnInit, signal } from '@angular/core';
 import { ActivatedRoute, RouterLink } from '@angular/router';
+import { Subscription } from 'rxjs';
 
 import { FormsModule } from '@angular/forms';
 
@@ -8,7 +9,17 @@ import { BadgeComponent, BadgeVariant } from '../ui/badge/badge.component';
 import { ButtonComponent } from '../ui/button/button.component';
 import { SpinnerComponent } from '../ui/spinner/spinner.component';
 import { AdminApiService } from '../core/admin-api.service';
-import { AdminProjectDetailResponse } from '../core/admin-api.models';
+import {
+  AdminImageCandidate,
+  AdminProjectDetailResponse,
+  AdminProjectImagesResponse,
+} from '../core/admin-api.models';
+
+const IMAGE_PURPOSE_LABELS: Record<string, string> = {
+  image_generation: 'Generation',
+  image_qc: 'Quality check',
+  image_moderation: 'Moderation',
+};
 
 const STATUS_BADGE_VARIANT: Record<string, BadgeVariant> = {
   succeeded: 'success',
@@ -27,14 +38,21 @@ const STATUS_BADGE_VARIANT: Record<string, BadgeVariant> = {
 @Component({
   selector: 'app-admin-project-detail',
   standalone: true,
-  imports: [RouterLink, DatePipe, FormsModule, SpinnerComponent, BadgeComponent, ButtonComponent],
+  imports: [RouterLink, DatePipe, JsonPipe, FormsModule, SpinnerComponent, BadgeComponent, ButtonComponent],
   templateUrl: './admin-project-detail.component.html',
   styleUrl: './admin-project-detail.component.css',
 })
-export class AdminProjectDetailComponent implements OnInit {
+export class AdminProjectDetailComponent implements OnInit, OnDestroy {
   readonly detail = signal<AdminProjectDetailResponse | null>(null);
   readonly loading = signal(true);
   readonly errorMessage = signal('');
+
+  /** Phase 2 brief + image runs, loaded separately (own endpoint). */
+  readonly images = signal<AdminProjectImagesResponse | null>(null);
+  readonly imagesError = signal('');
+  /** `${tier}/${candidate_id}` -> object URL of the fetched blob. */
+  readonly thumbs = signal<Record<string, string>>({});
+  private thumbSubscriptions: Subscription[] = [];
 
   deleteReason = '';
   readonly deleting = signal(false);
@@ -48,6 +66,11 @@ export class AdminProjectDetailComponent implements OnInit {
 
   ngOnInit(): void {
     this.load();
+    this.loadImages();
+  }
+
+  ngOnDestroy(): void {
+    this.clearThumbs();
   }
 
   /** Soft delete: every file on disk goes (purchased designs too, no
@@ -99,6 +122,74 @@ export class AdminProjectDetailComponent implements OnInit {
         this.loading.set(false);
       },
     });
+  }
+
+  private loadImages(): void {
+    const projectId = this.route.snapshot.paramMap.get('id') ?? '';
+    this.clearThumbs();
+    this.imagesError.set('');
+    this.api.getProjectImages(projectId).subscribe({
+      next: (res) => {
+        this.images.set(res);
+        for (const tier of res.tiers) {
+          for (const run of tier.runs) {
+            for (const c of run.candidates) {
+              if (c.image_url) this.loadThumb(projectId, tier.tier, c);
+            }
+          }
+        }
+      },
+      error: () => this.imagesError.set('Failed to load the brief and image runs.'),
+    });
+  }
+
+  private loadThumb(projectId: string, tier: string, candidate: AdminImageCandidate): void {
+    const key = `${tier}/${candidate.candidate_id}`;
+    this.thumbSubscriptions.push(
+      this.api.getProjectImageBlob(projectId, tier, candidate.candidate_id).subscribe({
+        next: (blob) => this.thumbs.set({ ...this.thumbs(), [key]: URL.createObjectURL(blob) }),
+        error: () => undefined,
+      })
+    );
+  }
+
+  private clearThumbs(): void {
+    this.thumbSubscriptions.forEach((sub) => sub.unsubscribe());
+    this.thumbSubscriptions = [];
+    for (const url of Object.values(this.thumbs())) {
+      URL.revokeObjectURL(url);
+    }
+    this.thumbs.set({});
+  }
+
+  thumb(tier: string, candidate: AdminImageCandidate): string | null {
+    return this.thumbs()[`${tier}/${candidate.candidate_id}`] ?? null;
+  }
+
+  /** The brief's answers as label/value rows; nested values as compact JSON. */
+  briefEntries(answers: Record<string, unknown>): { key: string; value: string }[] {
+    return Object.entries(answers)
+      .filter(([, v]) => v !== null && v !== undefined && v !== '')
+      .map(([key, v]) => ({ key, value: typeof v === 'string' ? v : JSON.stringify(v) }));
+  }
+
+  /** "QC 4/5" plus any failed checks, from the stored QC record. */
+  qcSummary(candidate: AdminImageCandidate): string {
+    const qc = candidate.qc ?? {};
+    const score = typeof qc['score_1_5'] === 'number' ? `${qc['score_1_5']}/5` : '—';
+    const flags = Object.entries(qc)
+      .filter(([k, v]) => k !== 'score_1_5' && k !== 'checked' && typeof v === 'boolean')
+      .filter(([k, v]) => (k === 'matches_brief' || k === 'background_is_plain' ? v === false : v === true))
+      .map(([k]) => k);
+    return `QC ${score}${flags.length ? ' · ' + flags.join(', ') : ''}`;
+  }
+
+  objectEntries(record: Record<string, string>): { key: string; value: string }[] {
+    return Object.entries(record).map(([key, value]) => ({ key, value }));
+  }
+
+  imagePurposeLabel(purpose: string): string {
+    return IMAGE_PURPOSE_LABELS[purpose] ?? purpose;
   }
 
   statusBadgeVariant(status: string): BadgeVariant {

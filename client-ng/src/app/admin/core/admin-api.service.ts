@@ -31,6 +31,7 @@ import {
   AdminOverviewResponse,
   AdminDeleteProjectResponse,
   AdminProjectDetailResponse,
+  AdminProjectImagesResponse,
   AdminProjectListResponse,
   AdminPromptTemplateListResponse,
   AdminPromptTemplateRow,
@@ -87,6 +88,17 @@ export class AdminApiService {
 
   getProjectDetail(projectId: string): Observable<AdminProjectDetailResponse> {
     return this.http.get<AdminProjectDetailResponse>(`${ADMIN_BASE}/projects/${projectId}`);
+  }
+
+  /** Phase 2: the wizard brief (new sites), image runs per tier and image costs. */
+  getProjectImages(projectId: string): Observable<AdminProjectImagesResponse> {
+    return this.http.get<AdminProjectImagesResponse>(`${ADMIN_BASE}/projects/${projectId}/brand-images`);
+  }
+
+  /** One candidate image as a blob (the route needs the bearer token, so no plain <img src>). */
+  getProjectImageBlob(projectId: string, tier: string, candidateId: string): Observable<Blob> {
+    const path = `${encodeURIComponent(tier)}/brand-images/${encodeURIComponent(candidateId)}`;
+    return this.http.get(`${ADMIN_BASE}/projects/${projectId}/tiers/${path}`, { responseType: 'blob' });
   }
 
   /** Soft delete: removes all files, keeps the project's history. */

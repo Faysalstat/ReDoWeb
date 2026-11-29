@@ -113,6 +113,71 @@ export interface AdminPaidTier {
   charged_at: string;
 }
 
+// -- Project brief + image runs (Phase 2, GET /admin/projects/{id}/brand-images) --
+
+export interface AdminProjectBrief {
+  draft_id: string;
+  answers: Record<string, unknown>;
+  /** Start of the current draft lifecycle (reset on expiry). */
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface AdminImageCandidate {
+  candidate_id: string;
+  batch_id: string;
+  role: string;
+  passed: boolean;
+  qc: Record<string, unknown> | null;
+  /** Admin-only image route; fetch as a blob (needs the bearer token). */
+  image_url: string | null;
+  applied: boolean;
+}
+
+export interface AdminImageRun {
+  run_number: number;
+  status: string;
+  roles: Record<string, string>;
+  errors: Record<string, string>;
+  included: boolean;
+  quoted_credits: number | null;
+  charged_credits: number;
+  created_at: string | null;
+  finished_at: string | null;
+  candidates: AdminImageCandidate[];
+}
+
+export interface AdminImageSelection {
+  role: string;
+  candidate_id: string | null;
+  batch_id: string | null;
+  version: number;
+  applied_at: string | null;
+  dirs: Record<string, string>;
+}
+
+export interface AdminTierImages {
+  tier: string;
+  status: string;
+  runs: AdminImageRun[];
+  selections: AdminImageSelection[];
+}
+
+export interface AdminImageCost {
+  purpose: string;
+  cost_usd: number;
+  call_count: number;
+}
+
+export interface AdminProjectImagesResponse {
+  project_id: string;
+  kind: string;
+  brief: AdminProjectBrief | null;
+  tiers: AdminTierImages[];
+  image_costs: AdminImageCost[];
+  image_cost_total_usd: number;
+}
+
 // -- Users --------------------------------------------------------------
 
 export interface AdminUserListItem {
