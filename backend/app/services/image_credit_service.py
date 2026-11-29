@@ -179,8 +179,17 @@ def _aware(value: datetime | None) -> datetime | None:
 def is_stale(row: ImageBatch, now: datetime | None = None) -> bool:
     """Read-only: a queued/running row created more than
     `image_run_stale_minutes` ago (a crashed worker's leftover)."""
-    created = _aware(row.created_at)
-    if row.status not in ACTIVE_STATUSES or created is None:
+    if row.status not in ACTIVE_STATUSES:
+        return False
+    return active_since_is_stale(row.created_at, now)
+
+
+def active_since_is_stale(created_at: datetime | None, now: datetime | None = None) -> bool:
+    """The staleness rule on a bare timestamp: an active row created at
+    `created_at` counts as stale (failed) once `image_run_stale_minutes`
+    have passed. Used by is_stale and by grouped queries (T8.5)."""
+    created = _aware(created_at)
+    if created is None:
         return False
     now = _aware(now) or datetime.now(timezone.utc)
     return created < now - timedelta(minutes=get_settings().image_run_stale_minutes)

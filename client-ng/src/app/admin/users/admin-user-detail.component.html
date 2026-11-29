@@ -17,6 +17,21 @@
     </div>
 
     <div style="margin-top: calc(1.5 * var(--leading))">
+      <h2 class="display" style="font-size: 20px">Image runs</h2>
+      <p class="sub">Logo &amp; hero runs after purchase. A run counts once a logo or hero passed; failed or refused runs are never charged.</p>
+      @if (imageRuns(); as runs) {
+        <div class="cells cells--4" style="border: 2px solid var(--color-divider); margin-top: var(--space-3)">
+          <app-stat-tile label="Included" [value]="runs.included_runs" />
+          <app-stat-tile label="Paid" [value]="runs.paid_runs" />
+          <app-stat-tile label="Failed / refused" [value]="runs.failed_runs" [note]="runs.running_runs ? runs.running_runs + ' running' : null" />
+          <app-stat-tile label="Credits charged" [value]="runs.credits_charged" />
+        </div>
+      } @else if (imageRunsError()) {
+        <p style="color: var(--color-danger); margin-top: var(--space-2); font-size: 13px">{{ imageRunsError() }}</p>
+      }
+    </div>
+
+    <div style="margin-top: calc(1.5 * var(--leading))">
       <h2 class="display" style="font-size: 20px">Issue credit adjustment</h2>
       <p class="sub">Grant (positive) or claw back (negative) credits, e.g. to make good on a failed generation.</p>
 

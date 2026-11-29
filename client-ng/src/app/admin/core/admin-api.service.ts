@@ -40,6 +40,7 @@ import {
   AdminTierModelRow,
   AdminTierModelUpdateRequest,
   AdminUserDetailResponse,
+  AdminUserImageRunsResponse,
   AdminUserListResponse,
   AdminVisionModelResponse,
   AdminVisionModelUpdateRequest,
@@ -119,6 +120,10 @@ export class AdminApiService {
 
   getUserDetail(userId: string): Observable<AdminUserDetailResponse> {
     return this.http.get<AdminUserDetailResponse>(`${ADMIN_BASE}/users/${userId}`);
+  }
+
+  getUserImageRuns(userId: string): Observable<AdminUserImageRunsResponse> {
+    return this.http.get<AdminUserImageRunsResponse>(`${ADMIN_BASE}/users/${encodeURIComponent(userId)}/image-runs`);
   }
 
   issueAdjustment(userId: string, body: AdminIssueAdjustmentRequest): Observable<AdminAdjustmentResponse> {

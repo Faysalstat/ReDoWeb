@@ -31,6 +31,7 @@
           <th>Email</th>
           <th>Wallet</th>
           <th>Projects</th>
+          <th title="Succeeded post-purchase image runs: included / paid">Image runs</th>
           <th>Admin</th>
           <th>Joined</th>
         </tr>
@@ -41,11 +42,12 @@
             <td><a [routerLink]="['/admin/users', user.user_id]">{{ user.email }}</a></td>
             <td>{{ user.wallet_balance }}</td>
             <td>{{ user.projects_count }}</td>
+            <td>{{ user.image_runs_included ?? 0 }} / {{ user.image_runs_paid ?? 0 }}</td>
             <td>{{ user.is_admin ? 'Yes' : '' }}</td>
             <td>{{ user.created_at | date: 'medium' }}</td>
           </tr>
         } @empty {
-          <tr><td colspan="5">No users found.</td></tr>
+          <tr><td colspan="6">No users found.</td></tr>
         }
       </tbody>
     </table>

@@ -11,11 +11,12 @@ from ...schemas.admin.projects import AdminProjectListItem
 from ...schemas.admin.users import (
     AdminCreditLedgerEntry,
     AdminUserDetailResponse,
+    AdminUserImageRunsResponse,
     AdminUserListItem,
     AdminUserListResponse,
     AdminUserPurchase,
 )
-from ...services import admin_credits_service, admin_users_service, billing_service
+from ...services import admin_credits_service, admin_user_images_service, admin_users_service, billing_service
 from ...services.wallet_service import InsufficientCreditsError
 
 router = APIRouter()
@@ -29,6 +30,8 @@ def list_users(
     db: Session = Depends(get_db),
 ) -> AdminUserListResponse:
     result = admin_users_service.list_users(db, search=search, page=page, page_size=page_size)
+    # One grouped query for the whole page (T8.5).
+    image_runs = admin_user_images_service.image_run_stats(db, [item.user_id for item in result.items])
     return AdminUserListResponse(
         items=[
             AdminUserListItem(
@@ -39,6 +42,8 @@ def list_users(
                 wallet_balance=item.wallet_balance,
                 projects_count=item.projects_count,
                 created_at=item.created_at,
+                image_runs_included=image_runs[item.user_id].included_runs,
+                image_runs_paid=image_runs[item.user_id].paid_runs,
             )
             for item in result.items
         ],
@@ -97,6 +102,28 @@ def get_user_detail(user_id: str, db: Session = Depends(get_db)) -> AdminUserDet
             )
             for item in result.projects.items
         ],
+    )
+
+
+@router.get("/users/{user_id}/image-runs", response_model=AdminUserImageRunsResponse)
+def get_user_image_runs(user_id: str, db: Session = Depends(get_db)) -> AdminUserImageRunsResponse:
+    """The user's post-purchase image runs (included / paid / failed /
+    running) and the image credits charged (T8.5). Kept apart from GET
+    /users/{id} so that response stays exactly as it was."""
+    try:
+        user = db.get(User, uuid.UUID(user_id))
+    except ValueError:
+        user = None
+    if user is None:
+        raise HTTPException(status_code=404, detail=f"No user found for id {user_id}")
+    stats = admin_user_images_service.image_run_stats(db, [user.id])[user.id]
+    return AdminUserImageRunsResponse(
+        user_id=str(user.id),
+        included_runs=stats.included_runs,
+        paid_runs=stats.paid_runs,
+        failed_runs=stats.failed_runs,
+        running_runs=stats.running_runs,
+        credits_charged=stats.credits_charged,
     )
 
 

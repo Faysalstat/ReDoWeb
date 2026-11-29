@@ -7,7 +7,7 @@ import { BadgeComponent, BadgeVariant } from '../ui/badge/badge.component';
 import { ButtonComponent } from '../ui/button/button.component';
 import { SpinnerComponent } from '../ui/spinner/spinner.component';
 import { AdminApiService } from '../core/admin-api.service';
-import { AdminUserDetailResponse } from '../core/admin-api.models';
+import { AdminUserDetailResponse, AdminUserImageRunsResponse } from '../core/admin-api.models';
 import { StatTileComponent } from '../ui/stat-tile/stat-tile.component';
 
 const TIER_BADGE_VARIANT: Record<string, BadgeVariant> = {
@@ -30,6 +30,9 @@ export class AdminUserDetailComponent implements OnInit {
   readonly detail = signal<AdminUserDetailResponse | null>(null);
   readonly loading = signal(true);
   readonly errorMessage = signal('');
+  /** Phase 2 image runs (T8.5); null until loaded or when the call failed. */
+  readonly imageRuns = signal<AdminUserImageRunsResponse | null>(null);
+  readonly imageRunsError = signal('');
 
   readonly adjustmentAmount = signal<number | null>(null);
   readonly adjustmentNote = signal('');
@@ -95,6 +98,14 @@ export class AdminUserDetailComponent implements OnInit {
       error: () => {
         this.errorMessage.set('Failed to load user.');
         this.loading.set(false);
+      },
+    });
+    this.imageRunsError.set('');
+    this.api.getUserImageRuns(this.userId).subscribe({
+      next: (res) => this.imageRuns.set(res),
+      error: () => {
+        this.imageRuns.set(null);
+        this.imageRunsError.set('Failed to load image runs.');
       },
     });
   }

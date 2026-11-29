@@ -13,6 +13,10 @@ class AdminUserListItem(BaseModel):
     wallet_balance: int
     projects_count: int
     created_at: datetime
+    # Phase 2 (T8.5): succeeded post-purchase image runs; defaults keep the
+    # response additive.
+    image_runs_included: int = 0
+    image_runs_paid: int = 0
 
 
 class AdminUserListResponse(BaseModel):
@@ -55,3 +59,16 @@ class AdminUserDetailResponse(BaseModel):
     # Reuses the existing cross-user project schema so the frontend can
     # reuse the same row-rendering component as the standalone Projects page.
     projects: list[AdminProjectListItem]
+
+
+class AdminUserImageRunsResponse(BaseModel):
+    """Phase 2 (T8.5): the user's post-purchase image runs. A run counts as
+    succeeded only when a logo or hero passed; failed/refused/stale runs
+    are never charged. `credits_charged` sums `charged_credits` per run."""
+
+    user_id: str
+    included_runs: int
+    paid_runs: int
+    failed_runs: int
+    running_runs: int
+    credits_charged: int

@@ -188,6 +188,9 @@ export interface AdminUserListItem {
   wallet_balance: number;
   projects_count: number;
   created_at: string;
+  /** Phase 2 (T8.5): succeeded post-purchase image runs. */
+  image_runs_included?: number;
+  image_runs_paid?: number;
 }
 
 export interface AdminUserListResponse {
@@ -226,6 +229,17 @@ export interface AdminUserDetailResponse {
   ledger: AdminCreditLedgerEntry[];
   purchases: AdminUserPurchase[];
   projects: AdminProjectListItem[];
+}
+
+/** GET /admin/users/{id}/image-runs (Phase 2, T8.5). A run succeeded only
+ * when a logo or hero passed; failed runs are never charged. */
+export interface AdminUserImageRunsResponse {
+  user_id: string;
+  included_runs: number;
+  paid_runs: number;
+  failed_runs: number;
+  running_runs: number;
+  credits_charged: number;
 }
 
 // -- Credits / refunds --------------------------------------------------

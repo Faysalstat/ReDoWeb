@@ -23,6 +23,7 @@ NON_ADMIN_USER = types.SimpleNamespace(id="11111111-1111-1111-1111-111111111111"
 ADMIN_ROUTES = [
     ("GET", "/api/v1/admin/users"),
     ("GET", "/api/v1/admin/users/11111111-1111-1111-1111-111111111111"),
+    ("GET", "/api/v1/admin/users/11111111-1111-1111-1111-111111111111/image-runs"),
     ("POST", "/api/v1/admin/users/11111111-1111-1111-1111-111111111111/adjustments"),
     ("GET", "/api/v1/admin/costs/by-model"),
     ("GET", "/api/v1/admin/costs/by-user"),
