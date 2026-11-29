@@ -486,6 +486,130 @@ def test_upload_rejects_svg_and_bad_role(client, users, storage):
     assert client.get(f"/api/v1/drafts/{draft_id}").json()["selected_logo"] is None
 
 
+def _upload(client, draft_id, role):
+    resp = client.post(
+        f"/api/v1/drafts/{draft_id}/upload", data={"role": role}, files={"file": ("a.png", _png(), "image/png")}
+    )
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+# --- clear selection (T6.8) ---
+
+
+def test_clear_upload_selection_deletes_file_and_is_idempotent(client, users, storage):
+    me, _ = users
+    draft_id = _create(client, me)
+    _upload(client, draft_id, "logo")
+    _upload(client, draft_id, "hero")
+    uploads = storage / "drafts" / draft_id / "uploads"
+
+    resp = client.delete(f"/api/v1/drafts/{draft_id}/selection/logo")
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["selected_logo"] is None
+    assert body["selected_logo_id"] is None
+    # The other role is untouched.
+    assert body["selected_hero"] == "uploads/brand-hero.png"
+    assert body["selected_hero_id"] == "upload-hero"
+    assert sorted(p.name for p in uploads.iterdir()) == ["brand-hero.png"]
+    # The removed upload can't be served or re-selected any more.
+    assert client.get(f"/api/v1/drafts/{draft_id}/images/upload-logo").status_code == 404
+    assert client.post(
+        f"/api/v1/drafts/{draft_id}/select", json={"role": "logo", "candidate_id": "upload-logo"}
+    ).status_code == 404
+
+    # Idempotent: clearing again (and clearing a never-set draft) is a 200 no-op.
+    again = client.delete(f"/api/v1/drafts/{draft_id}/selection/logo")
+    assert again.status_code == 200
+    assert again.json() == body
+    fresh = _create(client, me, kind="redesign_assets")
+    resp = client.delete(f"/api/v1/drafts/{fresh}/selection/hero")
+    assert resp.status_code == 200
+    assert resp.json()["selected_hero"] is None
+    assert not (storage / "drafts" / fresh).exists()
+
+
+def test_clear_candidate_selection_keeps_candidate_file(client, users, factory, storage):
+    me, _ = users
+    draft_id = _create(client, me)
+    path = _write_candidate(storage, draft_id, "logo-b1-1.png")
+    _add_batch(factory, draft_id, me, "logo", [{"id": "c1", "path": path, "qc": {}, "passed": True}])
+    assert client.post(
+        f"/api/v1/drafts/{draft_id}/select", json={"role": "logo", "candidate_id": "c1"}
+    ).status_code == 200
+    resp = client.delete(f"/api/v1/drafts/{draft_id}/selection/logo")
+    assert resp.status_code == 200
+    assert resp.json()["selected_logo"] is None
+    assert (storage / path.replace("candidates/", f"drafts/{draft_id}/candidates/")).is_file()
+
+
+def test_clear_selection_ownership_submitted_expired_and_bad_role(client, users, factory, storage):
+    me, other = users
+    draft_id = _create(client, me)
+    _upload(client, draft_id, "logo")
+    upload = storage / "drafts" / draft_id / "uploads" / "brand-logo.png"
+    url = f"/api/v1/drafts/{draft_id}/selection/logo"
+
+    _login(other)
+    assert client.delete(url).status_code == 404
+    assert client.delete(f"/api/v1/drafts/{uuid.uuid4()}/selection/logo").status_code == 404
+    _login(me)
+    assert upload.is_file()
+
+    for bad in ("section", "LOGO", "..", "upload-logo"):
+        # ".." is normalised by the client to DELETE /drafts/{id}, which has no route (405).
+        assert client.delete(f"/api/v1/drafts/{draft_id}/selection/{bad}").status_code in (404, 405, 422), bad
+    assert client.delete(f"/api/v1/drafts/{draft_id}/selection/section").status_code == 422
+    assert client.get(f"/api/v1/drafts/{draft_id}").json()["selected_logo"] == "uploads/brand-logo.png"
+
+    with factory() as db:
+        draft = db.get(ProjectDraft, uuid.UUID(draft_id))
+        draft.submitted_project_id = uuid.uuid4()
+        db.commit()
+    assert client.delete(url).status_code == 409
+    assert upload.is_file()
+
+    with factory() as db:
+        draft = db.get(ProjectDraft, uuid.UUID(draft_id))
+        draft.submitted_project_id = None
+        draft.expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+        db.commit()
+    assert client.delete(url).status_code == 410
+    assert upload.is_file()
+    with factory() as db:
+        assert db.get(ProjectDraft, uuid.UUID(draft_id)).selected_logo == "uploads/brand-logo.png"
+
+
+def test_cleared_image_is_not_copied_at_submit(client, users, factory, storage):
+    me, _ = users
+    draft_id = _create(client, me)
+    _upload(client, draft_id, "logo")
+    _upload(client, draft_id, "hero")
+    assert client.delete(f"/api/v1/drafts/{draft_id}/selection/logo").status_code == 200
+
+    project_root = storage / "projects" / str(uuid.uuid4())
+    with factory() as db:
+        draft = db.get(ProjectDraft, uuid.UUID(draft_id))
+        result = draft_service.copy_selection_to_project(draft, project_root)
+    assert result["logo"] is None
+    assert result["hero"] == "brand_assets/brand-hero.png"
+    assert sorted(p.name for p in (project_root / "brand_assets").iterdir()) == ["brand-hero.png"]
+
+
+def test_clear_selection_is_rate_limited(client, users, monkeypatch):
+    draft_id = _create(client, users[0])
+    monkeypatch.setattr(limiter, "enabled", True)
+    limiter.reset()
+    try:
+        url = f"/api/v1/drafts/{draft_id}/selection/logo"
+        codes = [client.delete(url).status_code for _ in range(21)]
+    finally:
+        limiter.reset()
+    assert codes[:20] == [200] * 20
+    assert codes[20] == 429
+
+
 def test_upload_too_large_rejected_before_reading(client, users, monkeypatch):
     draft_id = _create(client, users[0])
     monkeypatch.setenv("REDOWEBS_BRAND_ASSET_MAX_BYTES", "1000")

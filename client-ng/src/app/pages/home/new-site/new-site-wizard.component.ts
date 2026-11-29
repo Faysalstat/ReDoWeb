@@ -274,20 +274,65 @@ export class NewSiteWizardComponent implements OnInit, OnDestroy {
     }
   }
 
-  /** "Create with AI after I buy" can't be picked once an image is uploaded:
-   * the drafts API has no way to clear a selection (Replace instead). */
+  /** Picking "Create with AI after I buy" after an upload removes the upload
+   * on the server first; on an error the upload stays and the error shows
+   * inline. */
   protected chooseImage(role: DraftImageRole, choice: ImageChoice): void {
     const current = this.images()[role];
+    if (current.uploading || current.removing) {
+      return;
+    }
+    this.errors.set({});
     if (choice === 'later' && current.selectedId) {
+      this.removeImage(role);
       return;
     }
     this.patchImage(role, { choice, error: '' });
-    this.errors.set({});
+  }
+
+  private removeImage(role: DraftImageRole): void {
+    const draftId = this.draftId();
+    if (!draftId) {
+      return;
+    }
+    // Optimistic: the radio already shows "after I buy"; an error flips it
+    // back (a real change of `choice`, so the [checked] bindings re-apply).
+    this.patchImage(role, { choice: 'later', removing: true, error: '' });
+    this.api.clearDraftImage(draftId, role).subscribe({
+      next: (draft) => {
+        if (this.destroyed) {
+          return;
+        }
+        this.revokeThumb(role);
+        this.patchImage(role, {
+          choice: 'later',
+          selectedId: this.selectedIdFor(draft, role),
+          removing: false,
+          error: '',
+        });
+      },
+      error: (err: HttpErrorResponse) => {
+        // Keep the upload selected (the radio snaps back to "Upload").
+        if (this.destroyed) {
+          return;
+        }
+        this.patchImage(role, { choice: 'upload', removing: false });
+        if (err.status === 410) {
+          this.load();
+          return;
+        }
+        const message =
+          err.status === 429
+            ? 'Too many changes. Please wait a minute and try again.'
+            : this.messageFor(err, "We couldn't remove this image. Please try again.");
+        this.patchImage(role, { error: message });
+      },
+    });
   }
 
   protected uploadImage(role: DraftImageRole, file: File): void {
     const draftId = this.draftId();
-    if (!draftId || this.images()[role].uploading) {
+    if (!draftId || this.images()[role].uploading || this.images()[role].removing) {
       return;
     }
     const problem = checkImageFile(file, role);

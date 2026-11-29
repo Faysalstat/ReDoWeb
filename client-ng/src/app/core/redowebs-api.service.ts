@@ -240,6 +240,14 @@ export class RedoWebsApiService {
     return this.http.post<DraftResponse>(`${API_BASE_URL}/api/v1/drafts/${encodeURIComponent(draftId)}/upload`, body);
   }
 
+  /** Removes the logo/hero choice ("Create with AI after I buy") and deletes
+   * the uploaded file. Idempotent; 409 once submitted, 410 once expired. */
+  clearDraftImage(draftId: string, role: DraftImageRole): Observable<DraftResponse> {
+    return this.http.delete<DraftResponse>(
+      `${API_BASE_URL}/api/v1/drafts/${encodeURIComponent(draftId)}/selection/${encodeURIComponent(role)}`
+    );
+  }
+
   /** Owner-only draft image (needs the bearer token, so show it through an
    * object URL rather than a plain <img src>). */
   getDraftImageBlob(draftId: string, candidateId: string): Observable<Blob> {

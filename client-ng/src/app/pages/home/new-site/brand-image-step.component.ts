@@ -33,6 +33,7 @@ import { BrandImageState, IMAGE_ACCEPT, ImageChoice, StepErrors } from './wizard
             [id]="'nsw-' + role() + '-upload'"
             value="upload"
             [checked]="state().choice === 'upload'"
+            [disabled]="state().removing"
             (change)="choose.emit('upload')"
           />
           <span>
@@ -41,11 +42,8 @@ import { BrandImageState, IMAGE_ACCEPT, ImageChoice, StepErrors } from './wizard
           </span>
         </label>
         <label
-          class="flex items-start gap-3 p-4 rounded-xl border-2 bg-card/40 transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring"
-          [class]="
-            (state().choice === 'later' ? 'border-primary bg-primary/10' : 'border-border/60') +
-            (state().selectedId ? ' opacity-60 cursor-not-allowed' : ' cursor-pointer hover:border-primary/50')
-          "
+          class="flex items-start gap-3 p-4 rounded-xl border-2 bg-card/40 cursor-pointer transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring"
+          [class]="state().choice === 'later' ? 'border-primary bg-primary/10' : 'border-border/60 hover:border-primary/50'"
         >
           <input
             type="radio"
@@ -54,7 +52,7 @@ import { BrandImageState, IMAGE_ACCEPT, ImageChoice, StepErrors } from './wizard
             [id]="'nsw-' + role() + '-later'"
             value="later"
             [checked]="state().choice === 'later'"
-            [disabled]="!!state().selectedId"
+            [disabled]="state().uploading || state().removing"
             [attr.aria-describedby]="state().selectedId ? 'nsw-' + role() + '-later-note' : null"
             (change)="choose.emit('later')"
           />
@@ -99,8 +97,8 @@ import { BrandImageState, IMAGE_ACCEPT, ImageChoice, StepErrors } from './wizard
             <div class="flex-1 text-sm">
               <p class="font-semibold">Uploaded</p>
               <p [id]="'nsw-' + role() + '-later-note'" class="text-xs text-muted-foreground mt-1">
-                This {{ copy().noun }} is used in your preview. You can replace it here, or switch to an AI {{ copy().noun }}
-                after you buy a design.
+                This {{ copy().noun }} is used in your preview. You can replace it here, or pick “Create with AI after I
+                buy” to remove it.
               </p>
             </div>
             <button
@@ -140,6 +138,11 @@ import { BrandImageState, IMAGE_ACCEPT, ImageChoice, StepErrors } from './wizard
       </div>
     } @else {
       <div class="mt-5 p-4 rounded-xl border border-border/60 bg-card/40 text-sm text-muted-foreground">
+        @if (state().removing) {
+          <p class="mb-2 flex items-center gap-2 text-xs" role="status">
+            <lucide-icon [img]="icons.Loader2" class="w-4 h-4 animate-spin" /> Removing your uploaded {{ copy().noun }}…
+          </p>
+        }
         <p>{{ copy().laterPreview }}</p>
         <p class="mt-2">
           After you buy a design, you can generate 3 logos and 3 hero images with AI and switch between them.

@@ -296,7 +296,7 @@ def missing_fields(draft: ProjectDraft) -> list[str]:
 # --- selection -------------------------------------------------------------
 
 
-def _set_selected(draft: ProjectDraft, role: str, path: str) -> None:
+def _set_selected(draft: ProjectDraft, role: str, path: str | None) -> None:
     if role == "logo":
         draft.selected_logo = path
     else:
@@ -335,6 +335,29 @@ def save_upload(db: Session, draft: ProjectDraft, image: brand_assets_service.Pr
     _set_selected(draft, image.role, relative)
     db.commit()
     _log("brief.draft_image_uploaded", draft, role=image.role, bytes=len(image.data))
+    return draft
+
+
+def clear_selection(db: Session, draft: ProjectDraft, role: str) -> ProjectDraft:
+    """Clears the selection for `role` ("Create with AI after I buy") and
+    deletes the user's own upload for the role, so `upload-{role}` can't be
+    re-selected or served afterwards and the removed image is not kept.
+    AI candidates stay on disk (the expiry cleanup removes them). Idempotent:
+    an empty selection with no upload changes nothing."""
+    if role not in ROLES:
+        raise ValueError(f"Unknown role {role!r}")
+    current = draft.selected_logo if role == "logo" else draft.selected_hero
+    folder = draft_root(draft.id) / UPLOADS_DIR
+    removed_files = 0
+    if folder.is_dir():
+        for old in folder.glob(f"brand-{role}.*"):
+            old.unlink(missing_ok=True)
+            removed_files += 1
+    if current is None and removed_files == 0:
+        return draft
+    _set_selected(draft, role, None)
+    db.commit()
+    _log("brief.draft_image_cleared", draft, role=role, removed_upload=removed_files > 0)
     return draft
 
 

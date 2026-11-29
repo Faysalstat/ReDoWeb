@@ -333,8 +333,8 @@ export function isStepSaved(step: StepId, a: NewSiteAnswers): boolean {
 // selected_logo / selected_hero (POST /drafts/{id}/upload selects it), and
 // "Create with AI after I buy" is simply nothing selected. The server can't
 // record "after I buy" as a choice of its own, so it is the default whenever
-// nothing is uploaded. There is no route to clear a selection, so an upload
-// can be replaced but not removed.
+// nothing is uploaded. Picking it after an upload removes the upload
+// (DELETE /drafts/{id}/selection/{role}).
 
 export type ImageChoice = 'upload' | 'later';
 
@@ -345,12 +345,14 @@ export interface BrandImageState {
   /** Object URL of the thumbnail; the wizard revokes it. */
   thumbUrl: string | null;
   uploading: boolean;
+  /** Removing the upload ("Create with AI after I buy" picked after one). */
+  removing: boolean;
   /** Inline upload error (type/size/server). */
   error: string;
 }
 
 export function emptyImageState(): BrandImageState {
-  return { choice: 'later', selectedId: null, thumbUrl: null, uploading: false, error: '' };
+  return { choice: 'later', selectedId: null, thumbUrl: null, uploading: false, removing: false, error: '' };
 }
 
 /** Same as backend brand_assets_service / drafts.py: PNG, JPEG or WEBP
@@ -383,6 +385,9 @@ export function checkImageFile(file: File, role: 'logo' | 'hero'): string {
 export function validateImageStep(state: BrandImageState): StepErrors {
   if (state.uploading) {
     return { image: 'Please wait for the upload to finish.' };
+  }
+  if (state.removing) {
+    return { image: 'Please wait while we remove the uploaded image.' };
   }
   if (state.choice === 'upload' && !state.selectedId) {
     return { image: 'Please choose an image to upload, or pick "Create with AI after I buy".' };

@@ -10,6 +10,7 @@ Image-batch request/poll routes are T3.4, submit is T4.7.
 """
 
 import uuid
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
@@ -179,6 +180,23 @@ async def upload_image(
 
     await run_in_threadpool(draft_service.save_upload, db, draft, image)
     return await run_in_threadpool(_response, db, draft)
+
+
+@router.delete("/drafts/{draft_id}/selection/{role}", response_model=DraftResponse)
+@limiter.limit(get_settings().rate_limit_draft_upload)
+def clear_image(
+    draft_id: uuid.UUID,
+    role: Literal["logo", "hero"],
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> DraftResponse:
+    """Removes the logo/hero choice ("Create with AI after I buy") and
+    deletes the user's upload for the role. Idempotent (200 when already
+    empty)."""
+    draft = _load(db, draft_id, current_user, for_write=True)
+    draft_service.clear_selection(db, draft, role)
+    return _response(db, draft)
 
 
 @router.get("/drafts/{draft_id}/images/{candidate_id}")
