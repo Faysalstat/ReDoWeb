@@ -253,6 +253,41 @@ def test_image_costs_are_summed_by_purpose_for_this_project_only(env, client):
     assert round(body["image_cost_total_usd"], 6) == 0.1021
 
 
+def _run_usage(state, purpose, cost, tier, run_number):
+    with state.factory() as db:
+        db.add(TokenUsageLog(project_id=PID, user_id=state.owner, job_id=None, model_name="m", purpose=purpose,
+                             prompt_tokens=1, completion_tokens=1, cost_estimate_usd=cost, tier=tier,
+                             run_number=run_number))
+        db.commit()
+
+
+def test_each_run_shows_its_own_image_cost(env, client):
+    """T3.14: usage rows carry the run's tier / run_number."""
+    _add_row(env, run_number=1, role="logo")
+    _add_row(env, run_number=2, role="logo")
+    _add_row(env, tier="premium", run_number=1, role="logo")
+    _run_usage(env, "image_generation", 0.12, "pro", 1)
+    _run_usage(env, "image_qc", 0.003, "pro", 1)
+    _run_usage(env, "image_moderation", 0.0001, "pro", 1)
+    _run_usage(env, "image_generation", 0.08, "pro", 2)
+    _run_usage(env, "image_generation", 0.04, "premium", 1)
+    _run_usage(env, "generation", 3.0, "pro", 1)  # not an image purpose
+    _usage(env, "image_generation", 0.5)  # recorded before T3.14: project-level only
+
+    body = client.get(BASE).json()
+
+    runs = {(t["tier"], r["run_number"]): r["image_cost_usd"] for t in body["tiers"] for r in t["runs"]}
+    assert {k: round(v, 6) for k, v in runs.items()} == {("pro", 1): 0.1231, ("pro", 2): 0.08, ("premium", 1): 0.04}
+    assert round(body["image_cost_total_usd"], 6) == round(0.1231 + 0.08 + 0.04 + 0.5, 6)
+
+
+def test_run_without_attributed_usage_has_no_cost(env, client):
+    _add_row(env, run_number=1, role="logo")
+    _usage(env, "image_generation", 0.5)
+    [tier] = client.get(BASE).json()["tiers"]
+    assert tier["runs"][0]["image_cost_usd"] is None
+
+
 # --- candidate image ------------------------------------------------------------------
 
 

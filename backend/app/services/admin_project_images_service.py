@@ -8,8 +8,11 @@ FR-P2-43 as revised by R2; T8.4). Read-only: nothing here writes.
 - every image_batches row of the project grouped by tier, in the order
   brand_images_service.tier_batches uses, and every selection row;
 - image costs: TokenUsageLog `cost_estimate_usd` summed per image purpose.
-  The run task records these rows with `job_id=None` and no tier, so they
-  are project-level only and never part of a generation job's cost.
+  The run task records these rows with `job_id=None`, so they are never
+  part of a generation job's cost. Since T3.14 the stored cost is
+  OpenRouter's reported `usage.cost` (the token estimate when none was
+  reported) and the rows carry the run's tier / run_number, so each run
+  also gets its own cost (image_costs_by_run).
 """
 
 import uuid
@@ -73,3 +76,24 @@ def image_costs(db: Session, project_id: uuid.UUID) -> list[ImageCostLine]:
     ).all()
     found = {purpose: (float(cost), int(count)) for purpose, cost, count in rows}
     return [ImageCostLine(purpose, *found.get(purpose, (0.0, 0))) for purpose in IMAGE_PURPOSES]
+
+
+def image_costs_by_run(db: Session, project_id: uuid.UUID) -> dict[tuple[str, int], float]:
+    """(tier, run_number) -> that run's image cost, all image purposes.
+    Only rows the run task attributed (T3.14) are counted; older rows
+    without a tier / run_number stay in the project-level lines only."""
+    rows = db.execute(
+        select(
+            TokenUsageLog.tier,
+            TokenUsageLog.run_number,
+            func.coalesce(func.sum(TokenUsageLog.cost_estimate_usd), 0),
+        )
+        .where(
+            TokenUsageLog.project_id == project_id,
+            TokenUsageLog.purpose.in_(IMAGE_PURPOSES),
+            TokenUsageLog.tier.isnot(None),
+            TokenUsageLog.run_number.isnot(None),
+        )
+        .group_by(TokenUsageLog.tier, TokenUsageLog.run_number)
+    ).all()
+    return {(tier, int(run)): float(cost) for tier, run, cost in rows}

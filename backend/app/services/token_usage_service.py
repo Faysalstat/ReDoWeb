@@ -1,4 +1,5 @@
 import logging
+import math
 import uuid
 
 from sqlalchemy import select
@@ -65,11 +66,24 @@ def record_usage(
     purpose: str,
     prompt_tokens: int,
     completion_tokens: int,
+    cost_override_usd: float | None = None,
+    tier: str | None = None,
+    run_number: int | None = None,
 ) -> TokenUsageLog:
     """Adds a TokenUsageLog row to the session (does not commit -- the caller
     persists it as part of its own existing transaction). Internal-only
-    bookkeeping, never exposed via an API."""
-    pricing = get_model_pricing(db)
+    bookkeeping, never exposed via an API.
+
+    `cost_override_usd` (Phase 2 T3.14): a provider-reported cost (OpenRouter
+    `usage.cost`), stored instead of the pricing-table estimate when it is a
+    finite number >= 0. Image models are priced per image, so the token
+    estimate is ~$0 for them. Anything else (None, NaN, negative, a bool,
+    a non-number) falls back to the estimate. `tier` / `run_number` attribute
+    an image run's usage to that run; every other caller passes none of
+    these three, so its rows are exactly what they were."""
+    cost = reported_cost_usd(cost_override_usd)
+    if cost is None:
+        cost = estimate_cost_usd(model_name, prompt_tokens, completion_tokens, get_model_pricing(db))
     log = TokenUsageLog(
         project_id=project_id,
         user_id=user_id,
@@ -78,7 +92,19 @@ def record_usage(
         purpose=purpose,
         prompt_tokens=prompt_tokens,
         completion_tokens=completion_tokens,
-        cost_estimate_usd=estimate_cost_usd(model_name, prompt_tokens, completion_tokens, pricing),
+        cost_estimate_usd=cost,
+        tier=tier,
+        run_number=run_number,
     )
     db.add(log)
     return log
+
+
+def reported_cost_usd(value) -> float | None:
+    """`value` as a usable reported cost (finite, >= 0), else None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    if not math.isfinite(value) or value < 0:
+        return None
+    return value

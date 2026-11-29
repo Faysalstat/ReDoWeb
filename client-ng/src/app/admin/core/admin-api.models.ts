@@ -145,6 +145,8 @@ export interface AdminImageRun {
   created_at: string | null;
   finished_at: string | null;
   candidates: AdminImageCandidate[];
+  /** USD of this run's image calls; null when no usage row is attributed to it. */
+  image_cost_usd?: number | null;
 }
 
 export interface AdminImageSelection {

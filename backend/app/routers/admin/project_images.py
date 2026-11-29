@@ -55,7 +55,8 @@ def _image_url(project_id, tier: str, candidate_id: str) -> str:
     return f"/api/v1/admin/projects/{project_id}/tiers/{tier}/brand-images/{candidate_id}"
 
 
-def _runs(project_id, tier: str, batches, selections: dict) -> list[AdminImageRun]:
+def _runs(project_id, tier: str, batches, selections: dict, run_costs: dict | None = None) -> list[AdminImageRun]:
+    run_costs = run_costs or {}
     applied = {(str(row.batch_id), row.candidate_id) for row in selections.values() if row.candidate_id and row.batch_id}
     by_run: dict[int, list] = {}
     for batch in batches:
@@ -90,6 +91,7 @@ def _runs(project_id, tier: str, batches, selections: dict) -> list[AdminImageRu
                 created_at=min((r.created_at for r in rows if r.created_at is not None), default=None),
                 finished_at=max(finished) if len(finished) == len(rows) else None,
                 candidates=candidates,
+                image_cost_usd=run_costs.get((tier, number)),
             )
         )
     return runs
@@ -119,6 +121,7 @@ def get_project_images(project_id: str, db: Session = Depends(get_db)) -> AdminP
     draft = admin_project_images_service.project_brief(db, project)
     batches = admin_project_images_service.batches_by_tier(db, project.id)
     selections = admin_project_images_service.selections_by_tier(db, project.id)
+    run_costs = admin_project_images_service.image_costs_by_run(db, project.id)
 
     tiers = []
     for tier in sorted(set(batches) | set(selections)):
@@ -131,7 +134,7 @@ def get_project_images(project_id: str, db: Session = Depends(get_db)) -> AdminP
                 status=tier_actions_service.brand_images_status(
                     [b for b in tier_rows if (b.run_number or 0) == newest]
                 ),
-                runs=_runs(project.id, tier, tier_rows, tier_selections),
+                runs=_runs(project.id, tier, tier_rows, tier_selections, run_costs),
                 selections=_selections(tier_selections),
             )
         )

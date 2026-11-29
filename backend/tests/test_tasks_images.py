@@ -40,6 +40,7 @@ from tests.test_image_batch import FakeGenerate, FakeQc, logo_bytes, photo_bytes
 
 PID = uuid.UUID("abcdef12-3456-4789-8abc-def123456789")
 TIER = "pro"
+_REAL_RECORD_USAGE = token_usage_service.record_usage
 NEW_INDEX = (
     '<html><head></head><body><span data-rdw="logo">Acme</span>'
     '<section data-rdw="hero" class="bg-gradient"><h1>Hi</h1></section>'
@@ -546,3 +547,53 @@ def test_apply_section_images_refuses_paths_outside_the_tier_candidates(env):
         brand_swap_service.apply_section_images(env.root, TIER, {1: outside / "x.webp"})
     with pytest.raises(BrandSwapError):
         brand_swap_service.apply_section_images(env.root, "../x", {})
+
+
+# --- T3.14: reported cost, attributed to the run -----------------------------------------
+
+
+@pytest.fixture
+def real_usage(env):
+    """Undo env's record_usage stub: rows go into a real token_usage_logs table."""
+    from app.models import ModelPricing, TokenUsageLog
+
+    Base.metadata.create_all(env.factory.kw["bind"], tables=[ModelPricing.__table__, TokenUsageLog.__table__])
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(token_usage_service, "record_usage", _REAL_RECORD_USAGE)
+        with env.factory() as db:
+            # The moderation fake reports no cost -> priced from this row.
+            db.add(ModelPricing(model_name="mod-model", prompt_price_per_1m=1.0, completion_price_per_1m=2.0))
+            db.commit()
+        yield env
+
+
+def test_image_run_records_reported_costs_attributed_to_the_run(real_usage):
+    import math
+
+    from app.models import TokenUsageLog
+    from app.services import admin_project_images_service
+
+    _start(real_usage)
+    assert _run(real_usage, 1)["status"] == "succeeded"
+
+    with real_usage.factory() as db:
+        rows = db.query(TokenUsageLog).all()
+        lines = {c.purpose: c for c in admin_project_images_service.image_costs(db, PID)}
+        by_run = admin_project_images_service.image_costs_by_run(db, PID)
+    assert sorted(r.purpose for r in rows) == sorted(
+        ["image_moderation", "image_generation", "image_generation", "image_qc", "image_qc"]
+    )
+    for r in rows:
+        assert (r.project_id, r.tier, r.run_number, r.job_id) == (PID, TIER, 1, None)
+        if r.purpose == "image_generation":
+            # FakeGenerate reports $0.04 and 10 prompt tokens per call.
+            assert r.cost_estimate_usd > 0 and math.isclose(r.cost_estimate_usd, r.prompt_tokens * 0.004)
+        elif r.purpose == "image_qc":
+            # FakeQc reports $0.001 and 50 prompt tokens per call.
+            assert r.cost_estimate_usd > 0 and math.isclose(r.cost_estimate_usd, r.prompt_tokens * 0.00002)
+        else:
+            # No reported cost: 30 x $1/1M + 3 x $2/1M from model_pricing.
+            assert math.isclose(r.cost_estimate_usd, 36 / 1_000_000)
+    generation = sum(r.cost_estimate_usd for r in rows if r.purpose == "image_generation")
+    assert generation >= 0.08 and math.isclose(lines["image_generation"].cost_usd, generation)
+    assert math.isclose(by_run[(TIER, 1)], sum(r.cost_estimate_usd for r in rows))

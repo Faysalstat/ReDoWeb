@@ -43,6 +43,9 @@ class AdminImageRun(BaseModel):
     created_at: datetime | None = None
     finished_at: datetime | None = None
     candidates: list[AdminImageCandidate] = []
+    # USD of this run's image calls (generation + QC + moderation); null when
+    # no usage row is attributed to the run (e.g. recorded before T3.14).
+    image_cost_usd: float | None = None
 
 
 class AdminImageSelection(BaseModel):

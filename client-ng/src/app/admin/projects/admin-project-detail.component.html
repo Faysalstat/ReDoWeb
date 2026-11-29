@@ -193,6 +193,7 @@
               <p class="sub" style="margin-top: var(--space-1)">
                 {{ run.included ? 'Included run' : 'Paid run' }} · quoted {{ run.quoted_credits ?? '—' }} · charged
                 {{ run.charged_credits }} credit(s)
+                @if (run.image_cost_usd != null) { · cost {{ formatUsd(run.image_cost_usd) }} }
               </p>
               @for (e of objectEntries(run.errors); track e.key) {
                 <p style="color: var(--color-danger); font-size: 12px">{{ e.key }}: {{ e.value }}</p>

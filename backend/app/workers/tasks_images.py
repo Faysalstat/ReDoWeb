@@ -99,7 +99,14 @@ def _answers(db, project) -> NewSiteAnswers | None:
         return None
 
 
-def _record(db, project, model: str, purpose: str, usage: dict) -> None:
+def _record(db, project, model: str, purpose: str, usage: dict, tier: str, run_number: int) -> None:
+    """One usage row, attributed to the run. The cost is OpenRouter's
+    reported `usage.cost` (image models are priced per image, so the token
+    estimate is ~$0). An aggregated usage dict carries the sum of the costs
+    the responses reported; when none reported one (cost None) the row
+    falls back to the pricing-table estimate. A batch where only some
+    responses reported a cost keeps that partial sum (no mixing with the
+    token estimate): simple, and OpenRouter reports it on every response."""
     token_usage_service.record_usage(
         db,
         project_id=project.id,
@@ -109,6 +116,9 @@ def _record(db, project, model: str, purpose: str, usage: dict) -> None:
         purpose=purpose,
         prompt_tokens=int(usage.get("prompt_tokens") or 0),
         completion_tokens=int(usage.get("completion_tokens") or 0),
+        cost_override_usd=usage.get("cost"),
+        tier=tier,
+        run_number=run_number,
     )
 
 
@@ -128,11 +138,12 @@ def _record_batch_usage(db, ctx: dict) -> None:
     if ctx.get("usage_recorded") or not ctx.get("batches"):
         return
     project, (model, qc_model) = ctx["project"], ctx["models"]
+    run = (ctx["tier"], ctx["run_number"])
     for batch in ctx["batches"].values():
         if batch.generation_calls:
-            _record(db, project, model, "image_generation", batch.generation_usage)
+            _record(db, project, model, "image_generation", batch.generation_usage, *run)
         if batch.qc_calls:
-            _record(db, project, qc_model, "image_qc", batch.qc_usage)
+            _record(db, project, qc_model, "image_qc", batch.qc_usage, *run)
 
 
 def _commit_with_usage(db, ctx: dict) -> None:
@@ -216,7 +227,7 @@ def _run(db, pid: uuid.UUID, tier: str, run_number: int, ctx: dict) -> dict:
         brief.name, brief.description, answers.style_notes if answers else None, model=moderation_model
     )
     if verdict.usage:
-        _record(db, project, moderation_model, "image_moderation", verdict.usage)
+        _record(db, project, moderation_model, "image_moderation", verdict.usage, tier, run_number)
     # One per check, so the refusal rate is refused / checked (by source).
     logger.info(
         "image moderation checked",
@@ -287,7 +298,7 @@ def _generate(
             results[role] = future.result()
         except Exception as exc:  # the other roles' paid calls still get their usage rows
             error = error or exc
-    ctx.update(project=project, models=(model, qc_model), batches=results)
+    ctx.update(project=project, models=(model, qc_model), batches=results, tier=tier, run_number=run_number)
     if error is not None:
         raise error
     return results
