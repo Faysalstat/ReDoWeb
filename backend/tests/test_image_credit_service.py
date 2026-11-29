@@ -8,7 +8,7 @@ Postgres-only; the concurrency tests run the two calls in the order the
 lock would force.
 """
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -346,3 +346,105 @@ def test_price_getter_receives_the_session(db, locks, monkeypatch):
     project = _project(db, user)
     ics.quote_run(db, project, TIER)
     assert seen == [db]
+
+
+# --- T3.12: repeat settle is a true no-op; stale runs ---
+
+
+def test_repeat_settle_never_restamps_a_charged_run_after_a_price_change(db, locks, monkeypatch):
+    user = _user(db, 10)
+    project = _project(db, user)
+    ics.start_run(db, project=project, tier=TIER, user_id=user.id, roles=["logo"])
+    _finish(db, project, 1, "succeeded")
+    ics.settle_run(db, project_id=project.id, tier=TIER, run_number=1, passed_count=1, now=NOW)
+    ics.start_run(db, project=project, tier=TIER, user_id=user.id, roles=["logo", "hero"])
+    _finish(db, project, 2, "succeeded")
+    ics.settle_run(db, project_id=project.id, tier=TIER, run_number=2, passed_count=1, now=NOW)
+    db.commit()
+
+    monkeypatch.setattr(cost_settings_service, "get_image_regen_credits", lambda db=None: 0)
+    res = ics.settle_run(db, project_id=project.id, tier=TIER, run_number=2, passed_count=1, now=NOW)
+    db.commit()
+
+    assert res == ics.SettleResult(charged=True, included=False, credits=2, run_number=2)
+    assert {r.role: r.charged_credits for r in _rows(db, project, 2)} == {"logo": 2, "hero": 0}
+    assert len(_regen_txns(db)) == 1 and _balance(db, user) == 8
+
+
+def _age(db, project, run_number, minutes):
+    for row in _rows(db, project, run_number):
+        row.created_at = NOW - timedelta(minutes=minutes)
+    db.commit()
+
+
+@pytest.mark.parametrize("status", ["queued", "running"])
+def test_stale_run_is_failed_uncharged_before_the_active_check(db, locks, status):
+    user = _user(db, 10)
+    project = _project(db, user)
+    ics.start_run(db, project=project, tier=TIER, user_id=user.id, roles=["logo", "hero"], now=NOW)
+    _finish(db, project, 1, status)
+    _age(db, project, 1, 31)
+
+    quote = ics.start_run(db, project=project, tier=TIER, user_id=user.id, roles=["logo", "hero"], now=NOW)
+    db.commit()
+
+    # The dead run never succeeded, so the new one is still the included run.
+    assert quote == ics.RunQuote(run_number=2, included=True, credits=0)
+    old = _rows(db, project, 1)
+    assert {r.status for r in old} == {"failed"}
+    assert all(r.error == ics.STALE_RUN_ERROR and r.charged_credits == 0 and not r.is_free for r in old)
+    assert _regen_txns(db) == []
+
+
+def test_recent_active_run_still_409s(db, locks):
+    user = _user(db, 10)
+    project = _project(db, user)
+    ics.start_run(db, project=project, tier=TIER, user_id=user.id, roles=["logo"], now=NOW)
+    _finish(db, project, 1, "running")
+    _age(db, project, 1, 29)
+    with pytest.raises(ics.ImageRunActiveError):
+        ics.start_run(db, project=project, tier=TIER, user_id=user.id, roles=["logo"], now=NOW)
+    assert ics.expire_stale_runs(db, project.id, TIER, NOW) == []
+    assert {r.status for r in _rows(db, project, 1)} == {"running"}
+
+
+def test_expire_stale_runs_leaves_finished_runs_and_other_tiers(db, locks):
+    user = _user(db, 10)
+    project = _project(db, user)
+    ics.start_run(db, project=project, tier=TIER, user_id=user.id, roles=["logo"], now=NOW)
+    _finish(db, project, 1, "succeeded")
+    _age(db, project, 1, 120)
+    db.add(ImageBatch(user_id=user.id, project_id=project.id, tier="premium", run_number=1, role="logo",
+                      status="running", created_at=NOW - timedelta(minutes=120)))
+    db.commit()
+
+    assert ics.expire_stale_runs(db, project.id, TIER, NOW) == []
+    assert {r.status for r in _rows(db, project, 1) if r.tier == TIER} == {"succeeded"}
+    assert {r.status for r in _rows(db, project, 1) if r.tier == "premium"} == {"running"}
+
+
+def test_section_only_succeeded_run_does_not_use_up_the_included_run(db, locks):
+    user = _user(db, 10)
+    project = _project(db, user)
+    ics.start_run(db, project=project, tier=TIER, user_id=user.id, roles=["logo", "hero", "section"])
+    for row in _rows(db, project, 1):
+        row.status = "succeeded" if row.role == "section" else "failed"
+    db.commit()
+    assert ics.count_succeeded_runs_before(db, project.id, TIER, 2) == 0
+    assert ics.quote_run(db, project, TIER) == ics.RunQuote(run_number=2, included=True, credits=0)
+
+    for row in _rows(db, project, 1):
+        if row.role == "hero":
+            row.status = "succeeded"
+    db.commit()
+    assert ics.count_succeeded_runs_before(db, project.id, TIER, 2) == 1
+
+
+def test_stale_predicates_are_read_only():
+    fresh = SimpleNamespace(status="running", created_at=NOW - timedelta(minutes=5))
+    old = SimpleNamespace(status="queued", created_at=(NOW - timedelta(minutes=31)).replace(tzinfo=None))
+    done = SimpleNamespace(status="succeeded", created_at=NOW - timedelta(days=3))
+    assert [ics.is_stale(r, NOW) for r in (fresh, old, done)] == [False, True, False]
+    assert [ics.display_status(r, NOW) for r in (fresh, old, done)] == ["running", "failed", "succeeded"]
+    assert [ics.is_active(r, NOW) for r in (fresh, old, done)] == [True, False, False]
+    assert old.status == "queued"  # nothing written

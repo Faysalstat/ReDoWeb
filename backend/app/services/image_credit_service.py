@@ -2,7 +2,8 @@
 
 A **run** is the set of `image_batches` rows (logo, hero, + section for new
 sites) sharing `project_id`, `tier` and `run_number`. A run **succeeded**
-when at least one of its rows has `status == "succeeded"` (the run task sets
+when at least one of its logo / hero rows has `status == "succeeded"`
+(section images are a free bonus and never count; the run task sets
 a row to succeeded when at least one of its candidates passed QC). That is
 the single source of truth for "the included run is used up"; there is no
 counter column.
@@ -13,7 +14,8 @@ Rules:
 - every later run costs `image_regen_credits` (admin setting, may be 0);
 - the price is quoted when the run starts (`quoted_credits` on its rows) and
   settlement never charges more than the quote;
-- a run is charged only when at least one candidate passed. A refused,
+- a run is charged only when at least one logo or hero candidate passed
+  (the task's `passed_count` excludes sections). A refused,
   failed or empty run is free and doesn't use up the included run;
 - ledger key `image_regen:{project}:{tier}:{run_number}`, reason
   `image_regen`.
@@ -40,8 +42,10 @@ Call order for T3.11 / T3.12:
    `charged_credits` on the run's rows in the same transaction. The whole
    charge is stored on the run's first row (by role order, then id); the
    others get 0, so `sum(charged_credits)` over a run is its charge.
-   `passed_count == 0` changes nothing. A repeat settle is a no-op on the
-   ledger (same key). `InsufficientCreditsError` propagates with nothing
+   `passed_count == 0` changes nothing. A repeat settle of a charged run is
+   a true no-op (the ledger key exists: nothing re-stamped). Queued/running
+   rows older than `image_run_stale_minutes` are marked failed by start_run
+   (`expire_stale_runs`). `InsufficientCreditsError` propagates with nothing
    written; the task marks the run failed, uncharged. Charged rows are
    never deleted.
 
@@ -54,12 +58,13 @@ import logging
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from ..models import CreditWallet, ImageBatch, Project
+from ..config import get_settings
+from ..models import CreditTransaction, CreditWallet, ImageBatch, Project
 from . import cost_settings_service, tier_actions_service, wallet_service
 from .wallet_service import InsufficientCreditsError
 
@@ -68,6 +73,9 @@ logger = logging.getLogger(__name__)
 IMAGE_REGEN_REASON = "image_regen"
 _IMAGE_REGEN_KEY_PREFIX = "image_regen:"
 ACTIVE_STATUSES = ("queued", "running")
+# Only logo / hero passes make a run "succeeded" for charging and the
+# included run; section images (new sites) are a free bonus.
+CHARGEABLE_ROLES = ("logo", "hero")
 _ROLE_ORDER = {"logo": 0, "hero": 1, "section": 2}
 
 __all__ = [
@@ -79,6 +87,7 @@ __all__ = [
     "TierNotPurchasedError",
     "check_can_start",
     "decide_run_charge",
+    "expire_stale_runs",
     "image_regen_key",
     "quote_run",
     "settle_run",
@@ -137,9 +146,13 @@ def _run_filter(stmt, project_id: uuid.UUID, tier: str):
 
 
 def count_succeeded_runs_before(db: Session, project_id: uuid.UUID, tier: str, run_number: int) -> int:
-    """Distinct runs numbered below `run_number` with a succeeded row."""
+    """Distinct runs numbered below `run_number` with a succeeded logo or
+    hero row. Section images are a free bonus: a run where only sections
+    passed doesn't use up the included run."""
     stmt = _run_filter(select(func.count(func.distinct(ImageBatch.run_number))), project_id, tier).where(
-        ImageBatch.status == "succeeded", ImageBatch.run_number < run_number
+        ImageBatch.status == "succeeded",
+        ImageBatch.run_number < run_number,
+        ImageBatch.role.in_(CHARGEABLE_ROLES),
     )
     return int(db.execute(stmt).scalar_one())
 
@@ -152,6 +165,69 @@ def max_run_number(db: Session, project_id: uuid.UUID, tier: str) -> int:
 def has_active_run(db: Session, project_id: uuid.UUID, tier: str) -> bool:
     stmt = _run_filter(select(ImageBatch.id), project_id, tier).where(ImageBatch.status.in_(ACTIVE_STATUSES))
     return db.execute(stmt.limit(1)).first() is not None
+
+
+STALE_RUN_ERROR = "The run did not finish in time (worker stopped)"
+
+
+def _aware(value: datetime | None) -> datetime | None:
+    if value is not None and value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value
+
+
+def is_stale(row: ImageBatch, now: datetime | None = None) -> bool:
+    """Read-only: a queued/running row created more than
+    `image_run_stale_minutes` ago (a crashed worker's leftover)."""
+    created = _aware(row.created_at)
+    if row.status not in ACTIVE_STATUSES or created is None:
+        return False
+    now = _aware(now) or datetime.now(timezone.utc)
+    return created < now - timedelta(minutes=get_settings().image_run_stale_minutes)
+
+
+def display_status(row: ImageBatch, now: datetime | None = None) -> str:
+    """The row's status for display: a stale active row shows as failed.
+    Never writes (start_run's expire_stale_runs does that)."""
+    return "failed" if is_stale(row, now) else row.status
+
+
+def is_active(row: ImageBatch, now: datetime | None = None) -> bool:
+    return row.status in ACTIVE_STATUSES and not is_stale(row, now)
+
+
+def expire_stale_runs(db: Session, project_id: uuid.UUID, tier: str, now: datetime) -> list[int]:
+    """Marks queued/running rows of (project, tier) created more than
+    `image_run_stale_minutes` ago as failed (uncharged), so a crashed
+    worker's run can't 409 the tier forever. Returns the expired run
+    numbers. Compared in Python: SQLite stores datetimes as text. Called by
+    start_run under the project lock; the run task skips a run whose rows
+    are no longer queued and never settles one that was expired."""
+    rows = (
+        db.query(ImageBatch)
+        .filter(ImageBatch.project_id == project_id, ImageBatch.tier == tier, ImageBatch.status.in_(ACTIVE_STATUSES))
+        .all()
+    )
+    expired = sorted({r.run_number or 0 for r in rows if is_stale(r, now)})
+    for row in rows:
+        if (row.run_number or 0) in expired:
+            row.status = "failed"
+            row.error = STALE_RUN_ERROR
+            row.is_free = False
+            row.charged_credits = 0
+            row.finished_at = row.finished_at or now
+    if expired:
+        db.flush()
+        logger.warning(
+            "stale image run(s) marked failed",
+            extra={
+                "event": "image_gen.run_stale",
+                "project_id": str(project_id),
+                "tier": tier,
+                "run_numbers": expired,
+            },
+        )
+    return expired
 
 
 def _run_rows(db: Session, project_id: uuid.UUID, tier: str, run_number: int) -> list[ImageBatch]:
@@ -212,16 +288,25 @@ def _lock_wallet(db: Session, user_id: uuid.UUID) -> None:
 
 
 def start_run(
-    db: Session, *, project: Project, tier: str, user_id: uuid.UUID, roles: Sequence[str]
+    db: Session,
+    *,
+    project: Project,
+    tier: str,
+    user_id: uuid.UUID,
+    roles: Sequence[str],
+    now: datetime | None = None,
 ) -> RunQuote:
-    """Locks the project row, re-checks purchase / active run / balance,
-    assigns `run_number = max + 1` and inserts one queued row per role with
-    the quote. Raises TierNotPurchasedError, ImageRunActiveError or
-    InsufficientCreditsError with nothing written. Caller commits."""
+    """Locks the project row, re-checks purchase, expires stale runs
+    (expire_stale_runs), re-checks active run / balance, assigns
+    `run_number = max + 1` and inserts one queued row per role with the
+    quote. Raises TierNotPurchasedError, ImageRunActiveError or
+    InsufficientCreditsError; the caller rolls back then, so nothing is
+    written. Caller commits."""
     if not roles:
         raise ValueError("an image run needs at least one role")
     locked = _lock_project(db, project.id)
     _require_purchased(db, locked, tier)
+    expire_stale_runs(db, locked.id, tier, now or datetime.now(timezone.utc))
     quote = _quote(db, locked.id, tier)
     check_can_start(db, user_id, locked.id, tier, quote)
     for role in roles:
@@ -268,6 +353,14 @@ def settle_run(
     _lock_wallet(db, user_id)
     rows = _run_rows(db, project_id, tier, run_number)
 
+    # A repeat settle of a charged run is a true no-op: the ledger entry is
+    # the record, so the rows' charged_credits are never re-stamped (a price
+    # change since must not overwrite a real charge).
+    key = image_regen_key(project_id, tier, run_number)
+    existing = db.query(CreditTransaction).filter(CreditTransaction.idempotency_key == key).one_or_none()
+    if existing is not None:
+        return SettleResult(charged=True, included=False, credits=-existing.amount, run_number=run_number)
+
     decided = decide_run_charge(
         count_succeeded_runs_before(db, project_id, tier, run_number),
         cost_settings_service.get_image_regen_credits(db=db),
@@ -283,7 +376,7 @@ def settle_run(
             credits,
             IMAGE_REGEN_REASON,
             related_project_id=project_id,
-            idempotency_key=image_regen_key(project_id, tier, run_number),
+            idempotency_key=key,
         )
         charged = True
 

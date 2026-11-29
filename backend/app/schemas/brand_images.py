@@ -60,3 +60,11 @@ class BrandImagesResponse(BaseModel):
 class BrandImageSelectRequest(BaseModel):
     role: Literal["logo", "hero"]
     candidate_id: str | None = None
+
+
+class BrandImageRunStartResponse(BaseModel):
+    """POST .../brand-images (empty body): the started run and its quoted
+    price (0 for the included run). Poll GET .../brand-images for progress."""
+
+    run_number: int
+    quoted_credits: int

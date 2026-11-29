@@ -160,14 +160,18 @@ def is_purchased(db: Session, project: Project, tier: str) -> bool:
 def brand_images_status(rows) -> ActionStatus:
     """Generate logo & hero (PRD R2 FR-P2-46): the state of the newest run,
     given that run's image_batches rows. No rows -> none; a queued/running
-    row -> running; a succeeded row (a candidate passed QC) -> succeeded;
-    otherwise (failed / refused / empty) -> failed."""
-    statuses = {row.status for row in rows}
+    row -> running (unless stale: image_credit_service.display_status shows
+    a crashed worker's row as failed); a succeeded logo/hero row (a
+    candidate passed QC) -> succeeded; otherwise (failed / refused / empty,
+    or only section images passed) -> failed."""
+    from .image_credit_service import CHARGEABLE_ROLES, display_status  # imports this module
+
+    statuses = {(row.role, display_status(row)) for row in rows}
     if not statuses:
         return "none"
-    if statuses & {"queued", "running"}:
+    if any(status in ("queued", "running") for _, status in statuses):
         return "running"
-    if "succeeded" in statuses:
+    if any(status == "succeeded" and role in CHARGEABLE_ROLES for role, status in statuses):
         return "succeeded"
     return "failed"
 

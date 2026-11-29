@@ -389,8 +389,8 @@ def test_applied_logo_file_follows_the_selection(env, client):
 # --- tier_actions (additive) --------------------------------------------------------
 
 
-def _rows(*statuses):
-    return [types.SimpleNamespace(status=s) for s in statuses]
+def _rows(*statuses, role="logo", created_at=None):
+    return [types.SimpleNamespace(status=s, role=role, created_at=created_at) for s in statuses]
 
 
 @pytest.mark.parametrize(
@@ -473,3 +473,128 @@ def test_resolve_safe_path_refuses_brand_folders(env, rel):
 def test_resolve_safe_path_still_serves_output_files(env):
     path = preview_service.resolve_safe_path(str(PID), "generated/pro/index.html")
     assert path == (env.root / "generated" / "pro" / "index.html").resolve()
+
+
+# --- POST start (T3.12) ---------------------------------------------------------
+
+
+@pytest.fixture
+def start_env(env, monkeypatch):
+    """start_run's project row lock is faked (projects can't be created in
+    SQLite); enqueue is captured instead of writing a queued_jobs row."""
+    from app.services import image_credit_service
+
+    env.enqueued = []
+    monkeypatch.setattr(image_credit_service, "_lock_project", lambda db, pid: env.project)
+    monkeypatch.setattr(router_mod, "enqueue", lambda db, task, payload: env.enqueued.append((task, payload)))
+    return env
+
+
+def _batches(state, run_number=None):
+    with state.factory() as db:
+        rows = db.query(ImageBatch).filter(ImageBatch.project_id == PID).all()
+        return [r for r in rows if run_number is None or r.run_number == run_number]
+
+
+def test_start_needs_owner_purchase_active_tier_and_not_deleted(start_env, client):
+    assert client.post(BASE).status_code == 403
+    _purchase(start_env)
+    _login(start_env.other)
+    assert client.post(BASE).status_code == 404
+    _login(start_env.me)
+    start_env.project.deleted_at = datetime.now(timezone.utc)
+    assert client.post(BASE).status_code == 404
+    start_env.project.deleted_at = None
+    assert client.post(f"/api/v1/projects/{PID}/tiers/basic/brand-images").status_code == 400
+    assert client.post(f"/api/v1/projects/{uuid.uuid4()}/tiers/{TIER}/brand-images").status_code == 404
+    assert _batches(start_env) == [] and start_env.enqueued == []
+
+
+def test_start_first_run_is_included_and_enqueues_the_task(start_env, client):
+    _purchase(start_env)
+    resp = client.post(BASE, json={})
+    assert resp.status_code == 200
+    assert resp.json() == {"run_number": 1, "quoted_credits": 0}
+    assert start_env.enqueued == [("run_brand_images", {"project_id": str(PID), "tier": TIER, "run_number": 1})]
+    rows = _batches(start_env, 1)
+    assert sorted(r.role for r in rows) == ["hero", "logo"]  # redesign: no section row
+    assert {r.status for r in rows} == {"queued"} and {r.quoted_credits for r in rows} == {0}
+
+
+def test_start_new_site_adds_a_section_row_capped_and_off_at_zero(start_env, client, monkeypatch):
+    from app.services import cost_settings_service
+
+    _purchase(start_env)
+    start_env.project.kind = "new"
+    client.post(BASE)
+    assert sorted(r.role for r in _batches(start_env, 1)) == ["hero", "logo", "section"]
+
+    monkeypatch.setattr(cost_settings_service, "get_section_image_count", lambda db=None: 0)
+    with start_env.factory() as db:
+        assert brand_images_service.run_roles(db, "new") == ["logo", "hero"]
+        assert brand_images_service.run_roles(db, "redesign") == ["logo", "hero"]
+    monkeypatch.setattr(cost_settings_service, "get_section_image_count", lambda db=None: 9)
+    with start_env.factory() as db:
+        assert brand_images_service.section_count(db, "new") == 3
+        assert brand_images_service.section_count(db, "redesign") == 0
+
+
+def test_start_409_while_a_run_is_active(start_env, client):
+    _purchase(start_env)
+    assert client.post(BASE).status_code == 200
+    resp = client.post(BASE)
+    assert resp.status_code == 409
+    assert len(_batches(start_env)) == 2 and len(start_env.enqueued) == 1
+
+
+def test_start_402_with_shortfall_when_a_paid_run_is_above_the_balance(start_env, client):
+    _purchase(start_env)
+    _add_run(start_env, 1)  # the included run is used up
+    resp = client.post(BASE)
+    assert resp.status_code == 402
+    assert resp.json()["detail"] == {
+        "message": "Insufficient credits to generate more images",
+        "required": 2,
+        "balance": 0,
+        "shortfall": 2,
+    }
+    assert [r.run_number for r in _batches(start_env)] == [1] and start_env.enqueued == []
+
+    with start_env.factory() as db:
+        wallet_service.get_or_create_wallet(db, start_env.me).balance = 5
+        db.commit()
+    resp = client.post(BASE)
+    assert resp.status_code == 200 and resp.json() == {"run_number": 2, "quoted_credits": 2}
+    with start_env.factory() as db:
+        assert wallet_service.get_or_create_wallet(db, start_env.me).balance == 5  # charged at settle, not start
+
+
+def test_get_shows_a_stale_run_as_failed_and_not_active_without_writing(start_env, client):
+    _purchase(start_env)
+    assert client.post(BASE).status_code == 200
+    with start_env.factory() as db:
+        for row in db.query(ImageBatch).all():
+            row.status = "running" if row.role == "logo" else "queued"
+            row.created_at = datetime.now(timezone.utc) - timedelta(minutes=45)
+        db.commit()
+
+    body = client.get(BASE).json()
+
+    assert body["run_active"] is False and body["status"] == "failed"
+    assert body["runs"][0]["roles"] == {"logo": "failed", "hero": "failed"}
+    assert sorted(r.status for r in _batches(start_env)) == ["queued", "running"]  # GET wrote nothing
+    # start_run then expires it and the new run is still the included one.
+    assert client.post(BASE).json() == {"run_number": 2, "quoted_credits": 0}
+
+
+@pytest.mark.parametrize(
+    "rows, expected",
+    [
+        (_rows("running", created_at=datetime.now(timezone.utc) - timedelta(hours=2)), "failed"),
+        (_rows("running", created_at=datetime.now(timezone.utc)), "running"),
+        (_rows("succeeded", role="section") + _rows("failed", "refused"), "failed"),
+        (_rows("succeeded", role="hero") + _rows("succeeded", role="section"), "succeeded"),
+    ],
+)
+def test_brand_images_status_stale_and_section_only(rows, expected):
+    assert tier_actions_service.brand_images_status(rows) == expected

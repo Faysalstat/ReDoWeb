@@ -63,7 +63,7 @@ from PIL import Image
 from sqlalchemy import text
 
 from ..ai import image_postprocess
-from ..ai.site_generator import DARK_LOGO_ROLE, RDW_ATTR, RDW_HERO, RDW_LOGO
+from ..ai.site_generator import DARK_LOGO_ROLE, RDW_ATTR, RDW_HERO, RDW_LOGO, rdw_section_anchor
 from . import brand_assets_service
 from .download_service import NESTED_OUTPUT_DIRS
 from .new_site_zip import is_new_site
@@ -615,3 +615,80 @@ def reapply_after_build(db, project_root: Path, project_id, tier: str) -> list[s
         except Exception:
             pass
         return []
+
+
+# --- section images (new sites, FR-P2-51) ------------------------------------
+
+
+def _section_img_re(number: int) -> re.Pattern:
+    return re.compile(rf"<img\b[^>]*\s{_SWAP_MARK}=[\"']?section-{number}(?![\w-])[^>]*>")
+
+
+def _section_img(stable: str, number: int, size: tuple[int, int]) -> str:
+    w, h = size
+    return (
+        f'<img src="images/{stable}" alt="" width="{w}" height="{h}" loading="lazy" '
+        'style="display:block;width:100%;height:100%;object-fit:cover;border-radius:inherit" '
+        f'{_SWAP_MARK}="section-{number}">'
+    )
+
+
+def apply_section_images(project_root: Path, tier: str, images: dict[int, Path]) -> dict[str, list[int]]:
+    """Puts section images into the new-site generator's empty
+    data-rdw="section-N" slots of every output dir's index.html
+    (`images` maps N -> a candidate file under brand_candidates/{tier}/).
+    The image lives at images/brand-section-N.{ext}; a later run replaces
+    the inserted <img> (marked data-rdw-swap="section-N") instead of
+    stacking a second one. Not switchable and not journaled (v1): there is
+    no Original to go back to. A slot missing from a page is skipped.
+    Returns {dir key: [N applied]}. Same locking rule as apply_selection
+    (caller holds tier_lock and commits). Raises BrandSwapError on a bad
+    tier or a path outside the project."""
+    root = Path(project_root).resolve()
+    dirs = output_dirs(root, tier)
+    files: dict[int, tuple[str, bytes, tuple[int, int]]] = {}
+    for number, path in sorted(images.items()):
+        path = _inside(root / CANDIDATES_DIR / tier, Path(path))
+        ext = _IMAGE_EXTS.get(path.suffix.lower())
+        if ext is None or not path.is_file() or not isinstance(number, int) or number < 1:
+            raise BrandSwapError("Unsupported section image.")
+        data = path.read_bytes()
+        files[number] = (f"brand-section-{number}.{ext}", data, _size(data))
+
+    applied: dict[str, list[int]] = {}
+    for key, d in dirs:
+        page = d / "index.html"
+        if not page.is_file():
+            continue
+        text = original = _read(page)
+        done = []
+        for number, (stable, data, size) in files.items():
+            img = _section_img(stable, number, size)
+            text, replaced = _section_img_re(number).subn(lambda _m: img, text, count=1)
+            if not replaced:
+                anchor = next(
+                    (m.group(0) for m in _START_TAG_RE.finditer(text)
+                     if _tag_name(m.group(0)) != "img" and _has_rdw(m.group(0), rdw_section_anchor(number))),
+                    None,
+                )
+                if anchor is None:
+                    continue
+                text = text.replace(anchor, anchor + img, 1)
+            images_dir = d / "images"
+            images_dir.mkdir(parents=True, exist_ok=True)
+            for other in images_dir.glob(f"brand-section-{number}.*"):
+                if other.name != stable:
+                    other.unlink()
+            (images_dir / stable).write_bytes(data)
+            done.append(number)
+        if text != original:
+            _write(page, text)
+        if done:
+            applied[key] = done
+    if applied:
+        _delete_cached_zip(root, tier)
+    logger.info(
+        "Section images applied",
+        extra={"event": "image_gen.sections_applied", "tier": tier, "dirs": applied},
+    )
+    return applied

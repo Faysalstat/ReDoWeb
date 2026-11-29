@@ -1,7 +1,8 @@
 """Generate logo & hero on a purchased tier: the run list, candidate images
 and switching (PRD-phase2 R2 FR-P2-46/48/49/50/55;
 docs/phase2-implementation-plan.md "M3 (R2)" -> Routes). The start route
-(POST .../brand-images) is T3.12.
+(POST .../brand-images) quotes and starts a run (run task:
+workers/tasks_images.run_brand_images_task).
 
 Every route needs the owner (another user's or an admin-deleted project is
 a 404, as on GET /projects/{id}), an active tier, and a purchase of that
@@ -26,6 +27,7 @@ from ..models import Project, User
 from ..schemas.brand_images import (
     BrandImageCandidate,
     BrandImageRun,
+    BrandImageRunStartResponse,
     BrandImageSelectionState,
     BrandImageSelectRequest,
     BrandImagesResponse,
@@ -33,6 +35,8 @@ from ..schemas.brand_images import (
 from ..services import brand_images_service, image_credit_service, tier_actions_service
 from ..services.brand_swap_service import SWAP_ROLES, BrandSwapError
 from ..services.draft_service import IMAGE_SUFFIXES
+from ..services.wallet_service import InsufficientCreditsError, get_or_create_wallet
+from ..workers.queue import enqueue
 from .downloads import NOT_PURCHASED_DETAIL, _require_active_tier, _require_purchased
 
 logger = logging.getLogger(__name__)
@@ -92,7 +96,7 @@ def _runs(project: Project, tier: str, batches) -> list[BrandImageRun]:
             BrandImageRun(
                 run_number=number,
                 status=tier_actions_service.brand_images_status(rows),
-                roles={r.role: r.status for r in rows},
+                roles={r.role: image_credit_service.display_status(r) for r in rows},
                 included=any(r.is_free for r in rows),
                 quoted_credits=rows[0].quoted_credits,
                 charged_credits=sum(r.charged_credits or 0 for r in rows),
@@ -116,7 +120,9 @@ def _response(db: Session, project: Project, tier: str) -> BrandImagesResponse:
         project_id=str(project.id),
         tier=tier,
         status=tier_actions_service.brand_images_status([b for b in batches if (b.run_number or 0) == newest]),
-        run_active=any(b.status in image_credit_service.ACTIVE_STATUSES for b in batches),
+        # A crashed worker's stale row is not active (display only; start_run
+        # marks it failed), so the user can start a new run.
+        run_active=any(image_credit_service.is_active(b) for b in batches),
         next_run_credits=quote.credits,
         next_run_included=quote.included,
         v=brand_images_service.preview_version(selections.values()),
@@ -148,6 +154,61 @@ def get_brand_images(
     ?v= token."""
     project = _owned_purchased_project(db, project_id, tier, current_user)
     return _response(db, project, tier)
+
+
+ACTIVE_RUN_DETAIL = "Images for this design are already being generated"
+
+
+@router.post("/projects/{project_id}/tiers/{tier}/brand-images", response_model=BrandImageRunStartResponse)
+def start_brand_image_run(
+    project_id: str,
+    tier: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> BrandImageRunStartResponse:
+    """Generate logo & hero (+ section images for a new site): quotes the
+    run (the first per purchased tier is included, later ones cost
+    `image_regen_credits`), inserts its queued rows under the project lock
+    and enqueues the run task in the same transaction. 402 when a paid
+    quote is above the balance, 409 while a run for the tier is active."""
+    project = _owned_purchased_project(db, project_id, tier, current_user)
+    try:
+        quote = image_credit_service.start_run(
+            db,
+            project=project,
+            tier=tier,
+            user_id=project.user_id,
+            roles=brand_images_service.run_roles(db, getattr(project, "kind", None)),
+        )
+    except image_credit_service.TierNotPurchasedError:
+        db.rollback()
+        raise HTTPException(status_code=403, detail=NOT_PURCHASED_DETAIL) from None
+    except image_credit_service.ImageRunActiveError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=ACTIVE_RUN_DETAIL) from None
+    except InsufficientCreditsError as exc:
+        db.rollback()
+        required = image_credit_service.quote_run(db, project, tier).credits
+        balance = get_or_create_wallet(db, project.user_id).balance
+        db.commit()
+        # Same structure as POST /purchase's 402, so the client can offer an
+        # exact top-up.
+        raise HTTPException(
+            status_code=402,
+            detail={
+                "message": "Insufficient credits to generate more images",
+                "required": required,
+                "balance": balance,
+                "shortfall": max(required - balance, 0),
+            },
+        ) from exc
+    enqueue(
+        db,
+        "run_brand_images",
+        {"project_id": str(project.id), "tier": tier, "run_number": quote.run_number},
+    )
+    db.commit()
+    return BrandImageRunStartResponse(run_number=quote.run_number, quoted_credits=quote.credits)
 
 
 @router.post("/projects/{project_id}/tiers/{tier}/brand-images/select", response_model=BrandImagesResponse)

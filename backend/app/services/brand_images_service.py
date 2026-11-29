@@ -16,8 +16,9 @@ from pathlib import Path
 
 from sqlalchemy.orm import Session
 
+from ..ai.site_generator import NEW_SITE_SECTION_SLOTS
 from ..models import BrandImageSelection, ImageBatch, Project
-from . import brand_swap_service, tier_actions_service
+from . import brand_swap_service, cost_settings_service, tier_actions_service
 from .brand_swap_service import CANDIDATES_DIR, SWAP_ROLES, BrandSwapError
 from .draft_service import valid_candidate_id
 from .project_deletion_service import is_project_busy
@@ -30,6 +31,19 @@ class CandidateNotFoundError(LookupError):
 
 class SwitchBlockedError(Exception):
     """A build may still be writing this tier's output (409)."""
+
+
+def section_count(db: Session, kind: str | None) -> int:
+    """Section images per run: new sites only, `section_image_count`
+    capped at the generator's slot count (there is nowhere to put more)."""
+    if kind != "new":
+        return 0
+    return min(cost_settings_service.get_section_image_count(db=db), NEW_SITE_SECTION_SLOTS)
+
+
+def run_roles(db: Session, kind: str | None) -> list[str]:
+    """The image_batches roles of one run (FR-P2-47)."""
+    return ["logo", "hero"] + (["section"] if section_count(db, kind) > 0 else [])
 
 
 def tier_batches(db: Session, project_id: uuid.UUID, tier: str) -> list[ImageBatch]:

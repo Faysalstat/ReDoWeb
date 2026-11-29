@@ -43,6 +43,15 @@ class Settings(BaseSettings):
     # image_qc_model=None means "use the vision model".
     image_model: str = "google/gemini-2.5-flash-image"
     image_qc_model: str | None = None
+    # A post-purchase image run's queued/running rows older than this are
+    # treated as a crashed worker's leftovers and marked failed when the
+    # next run starts (image_credit_service.expire_stale_runs), so a dead
+    # run can't 409 the tier forever. A healthy run takes ~2 min; the
+    # margin covers queue wait behind long full-site / SEO jobs.
+    image_run_stale_minutes: int = 30
+    # Per-request deadline for section images (new sites), shorter than the
+    # client's default so a run stays near PRD-phase2 §7's ~2 min.
+    section_image_timeout_seconds: float = 60.0
 
     generation_model: str = "deepseek/deepseek-v4.1-flash"
     generation_max_tokens: int = 16000
