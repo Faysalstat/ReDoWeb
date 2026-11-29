@@ -49,6 +49,7 @@ import { RedoWebsApiService } from '../../core/redowebs-api.service';
 import { WalletService } from '../../core/wallet.service';
 import { rememberLastProjectId } from '../../shared/design/last-project';
 import { UiButton } from '../../shared/ui/button.directive';
+import { BrandImagesPanelComponent } from './brand-images-panel.component';
 
 type StepStatus = 'done' | 'active' | 'pending';
 type Device = 'desktop' | 'phone';
@@ -106,7 +107,7 @@ const NEW_SITE_SUBSTEPS: Partial<Record<Stage, string[]>> = {
 @Component({
   selector: 'app-project-page',
   standalone: true,
-  imports: [NgTemplateOutlet, RouterLink, LucideAngularModule, UiButton],
+  imports: [NgTemplateOutlet, RouterLink, LucideAngularModule, UiButton, BrandImagesPanelComponent],
   templateUrl: './project.page.html',
 })
 export default class ProjectPage implements OnInit, OnDestroy {
@@ -283,6 +284,35 @@ export default class ProjectPage implements OnInit, OnDestroy {
 
   tierActions(tier: string): ProjectTierActions {
     return this.status()?.tier_actions?.[tier] ?? NO_TIER_ACTIONS;
+  }
+
+  /** Phase 2 R2: "Generate logo & hero" panel. The backend sets
+   * brand_images_available on purchased tiers; a purchase made during this
+   * visit counts too (the status poll has already stopped by then). */
+  brandImagesAvailable(tier: string): boolean {
+    return (
+      this.isPurchased(tier) &&
+      (this.tierActions(tier).brand_images_available === true || this.paidThisSession().includes(tier))
+    );
+  }
+
+  /** A logo/hero switch (or auto-placed section images) changed the tier's
+   * pages: mint a fresh preview token -- every rewritten sub-resource URL
+   * carries it, so the swapped images aren't served from cache -- and add
+   * the `v` token to the page URL, which reloads the iframe. */
+  onBrandPreviewChanged(tier: string, version: number): void {
+    const projectId = this.route.snapshot.paramMap.get('id');
+    const gen = this.status()?.generations.find((g) => g.tier === tier);
+    if (!projectId || !gen) {
+      return;
+    }
+    this.preview.getAuthedPreviewUrl(projectId, gen.preview_url_path).subscribe({
+      next: (url) => {
+        const separator = url.includes('?') ? '&' : '?';
+        this.previewUrls.set({ ...this.previewUrls(), [tier]: `${url}${separator}v=${encodeURIComponent(version)}` });
+      },
+      error: () => {},
+    });
   }
 
   /** "Generate all pages" only exists for multi-page sites. */

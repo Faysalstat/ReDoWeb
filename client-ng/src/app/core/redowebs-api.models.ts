@@ -463,7 +463,8 @@ export interface BrandImagesResponse {
   runs: BrandImageRun[];
 }
 
-/** POST .../brand-images (start a run). Backend route lands in T3.12. */
+/** POST .../brand-images (start a run): `quoted_credits` is 0 for the
+ * included run. Poll GET .../brand-images for progress. */
 export interface BrandImageRunStartResponse {
   run_number: number;
   quoted_credits: number;

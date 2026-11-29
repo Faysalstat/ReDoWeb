@@ -270,7 +270,7 @@ export class RedoWebsApiService {
 
   /** Starts an image run on a purchased tier: the first run is included,
    * later ones cost credits (402 when the balance is too low, 409 while a
-   * run is active). Backend route lands in T3.12. */
+   * run is active, 403 when the tier isn't bought). Empty body. */
   startBrandImageRun(projectId: string, tier: string): Observable<BrandImageRunStartResponse> {
     return this.http.post<BrandImageRunStartResponse>(this.brandImagesUrl(projectId, tier), {});
   }

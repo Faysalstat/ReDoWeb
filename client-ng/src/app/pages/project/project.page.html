@@ -421,6 +421,14 @@
               }
             }
 
+            @if (brandImagesAvailable(gen.tier)) {
+              <app-brand-images-panel
+                [projectId]="s.project_id"
+                [tier]="gen.tier"
+                (previewChanged)="onBrandPreviewChanged($event.tier, $event.v)"
+              />
+            }
+
             @if (actionError()[gen.tier]) {
               <div class="mt-4 p-3 rounded-lg bg-destructive/10 text-destructive text-sm" role="alert">{{ actionError()[gen.tier] }}</div>
             }

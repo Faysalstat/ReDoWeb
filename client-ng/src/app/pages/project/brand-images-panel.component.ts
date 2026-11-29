@@ -1,0 +1,470 @@
+import { HttpErrorResponse } from '@angular/common/http';
+import {
+  Component,
+  Directive,
+  ElementRef,
+  OnDestroy,
+  computed,
+  effect,
+  input,
+  output,
+  signal,
+  untracked,
+} from '@angular/core';
+import { RouterLink } from '@angular/router';
+import { Check, Image as ImageIcon, Loader2, LucideAngularModule, Sparkles } from 'lucide-angular';
+import { Subscription, retry, switchMap, takeWhile, throwError, timer } from 'rxjs';
+
+import {
+  BrandImageCandidate,
+  BrandImageRole,
+  BrandImagesResponse,
+  InsufficientCreditsDetail,
+} from '../../core/redowebs-api.models';
+import { RedoWebsApiService } from '../../core/redowebs-api.service';
+import { WalletService } from '../../core/wallet.service';
+import { UiButton } from '../../shared/ui/button.directive';
+
+const POLL_INTERVAL_MS = 3000;
+/** Consecutive transient poll failures before giving up. */
+const MAX_POLL_RETRIES = 5;
+
+/** Offline, a server error or rate limiting: worth retrying the poll. */
+function isTransient(err: unknown): boolean {
+  const status = err instanceof HttpErrorResponse ? err.status : 0;
+  return status === 0 || status === 429 || status >= 500;
+}
+const ROLES: { role: BrandImageRole; label: string }[] = [
+  { role: 'logo', label: 'Logo' },
+  { role: 'hero', label: 'Hero' },
+];
+
+type StartError = { kind: 'credits'; detail: InsufficientCreditsDetail } | { kind: 'message'; text: string };
+
+/** Emits once when the host element first scrolls into view, so a
+ * thumbnail's blob is only fetched when it's about to be seen. */
+@Directive({ selector: '[appInView]', standalone: true })
+export class InViewDirective implements OnDestroy {
+  readonly appInView = output<void>();
+  private readonly observer?: IntersectionObserver;
+
+  constructor(el: ElementRef<HTMLElement>) {
+    if (typeof IntersectionObserver === 'undefined') {
+      queueMicrotask(() => this.appInView.emit());
+      return;
+    }
+    this.observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        this.observer?.disconnect();
+        this.appInView.emit();
+      }
+    }, { rootMargin: '200px' });
+    this.observer.observe(el.nativeElement);
+  }
+
+  ngOnDestroy(): void {
+    this.observer?.disconnect();
+  }
+}
+
+/** Post-purchase "Generate logo & hero" (PRD-phase2 R2 FR-P2-46..52):
+ * start a run (first one included, later ones cost credits), poll it while
+ * it runs, then pick Original or a candidate per role. Candidate images
+ * need the bearer token, so they're fetched as blobs and shown through
+ * object URLs (revoked on reset and destroy). Only rendered by the project
+ * page for a purchased tier. */
+@Component({
+  selector: 'app-brand-images-panel',
+  standalone: true,
+  imports: [RouterLink, LucideAngularModule, UiButton, InViewDirective],
+  template: `
+    <div class="mt-5 p-4 rounded-xl border border-border/40 bg-card/30" role="group" aria-labelledby="brand-images-title">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="min-w-0">
+          <h3 id="brand-images-title" class="text-sm font-semibold">Logo &amp; hero image</h3>
+          <p class="text-xs text-muted-foreground mt-0.5">Let AI create new options for this design, then pick the ones you like.</p>
+        </div>
+        @if (data(); as d) {
+          @if (!d.run_active && !confirming()) {
+            <button
+              uiButton
+              variant="outline"
+              type="button"
+              class="rounded-xl border-primary/40 text-primary hover:bg-primary/10"
+              [disabled]="starting()"
+              (click)="onStartClick()"
+            >
+              @if (starting()) {
+                <lucide-icon [img]="icons.Loader2" class="w-4 h-4 animate-spin" /> Starting…
+              } @else {
+                <lucide-icon [img]="icons.Sparkles" class="w-4 h-4" /> {{ hasResults() ? 'Generate 3 more' : 'Generate logo & hero' }}
+                <span class="ml-1 text-[11px] px-2 py-0.5 rounded-full border font-semibold"
+                  [class]="d.next_run_included ? 'border-green-500/30 bg-green-500/10 text-green-400' : 'border-yellow-400/30 bg-yellow-400/10 text-yellow-300'">
+                  {{ d.next_run_included ? 'Included' : d.next_run_credits + ' credits' }}
+                </span>
+              }
+            </button>
+          }
+        }
+      </div>
+
+      @if (confirming(); as cost) {
+        <div class="mt-4 flex flex-col sm:flex-row sm:items-center gap-3 p-3 rounded-lg border border-yellow-400/30 bg-yellow-400/5 text-sm" role="alert">
+          <p class="flex-1">Generate 3 more of each for <b>{{ cost }} credits</b>? You're only charged if new images are created.</p>
+          <div class="flex gap-2">
+            <button uiButton size="sm" type="button" (click)="start()">Generate for {{ cost }} credits</button>
+            <button uiButton size="sm" variant="ghost" type="button" (click)="confirming.set(null)">Cancel</button>
+          </div>
+        </div>
+      }
+
+      @if (startError(); as err) {
+        @if (err.kind === 'credits') {
+          <div class="mt-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-lg border border-yellow-400/30 bg-yellow-400/5 text-yellow-300 text-sm" role="alert">
+            <p>More images need <b>{{ err.detail.required }} credits</b>; you have {{ err.detail.balance }}.</p>
+            <a uiButton size="sm" routerLink="/pricing" class="rounded-lg">Buy credits</a>
+          </div>
+        } @else {
+          <div class="mt-4 p-3 rounded-lg bg-destructive/10 text-destructive text-sm" role="alert">{{ err.text }}</div>
+        }
+      }
+
+      <div aria-live="polite">
+        @if (data()?.run_active) {
+          <p class="mt-4 flex items-center gap-2 text-sm text-primary">
+            <lucide-icon [img]="icons.Loader2" class="w-4 h-4 animate-spin" /> Creating your logo and hero images…
+          </p>
+        } @else if (latestFailure(); as message) {
+          <p class="mt-4 text-sm text-yellow-300">{{ message }}</p>
+        }
+        @if (reconnecting()) {
+          <p class="mt-2 text-xs text-muted-foreground">Reconnecting…</p>
+        }
+      </div>
+
+      @if (loadError()) {
+        <p class="mt-4 text-sm text-muted-foreground" role="alert">{{ loadError() }}</p>
+      }
+
+      @if (hasResults()) {
+        @for (row of roles; track row.role) {
+          <div class="mt-4">
+            <p class="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-2">{{ row.label }}</p>
+            <div class="flex flex-wrap gap-2">
+              <button
+                type="button"
+                class="relative w-20 h-20 sm:w-24 sm:h-24 rounded-lg border-2 flex flex-col items-center justify-center gap-1 text-xs bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
+                [class]="isSelected(row.role, null) ? 'border-primary' : 'border-border/40 hover:border-primary/50'"
+                [attr.aria-pressed]="isSelected(row.role, null)"
+                [attr.aria-label]="row.label + ': use the original'"
+                [disabled]="selecting() !== null"
+                (click)="select(row.role, null)"
+              >
+                <lucide-icon [img]="icons.ImageIcon" class="w-5 h-5 text-muted-foreground" />
+                Original
+                @if (selecting() === key(row.role, null)) {
+                  <lucide-icon [img]="icons.Loader2" class="absolute top-1 right-1 w-4 h-4 animate-spin text-primary" />
+                } @else if (isSelected(row.role, null)) {
+                  <lucide-icon [img]="icons.Check" class="absolute top-1 right-1 w-4 h-4 text-primary" />
+                }
+              </button>
+              @for (c of candidatesFor(row.role); track c.candidate_id; let i = $index) {
+                <button
+                  type="button"
+                  class="relative w-20 h-20 sm:w-24 sm:h-24 rounded-lg border-2 overflow-hidden bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
+                  [class]="isSelected(row.role, c.candidate_id) ? 'border-primary' : 'border-border/40 hover:border-primary/50'"
+                  [attr.aria-pressed]="isSelected(row.role, c.candidate_id)"
+                  [attr.aria-label]="row.label + ' option ' + (i + 1)"
+                  [disabled]="selecting() !== null"
+                  (appInView)="loadThumb(c)"
+                  (click)="select(row.role, c.candidate_id)"
+                >
+                  @if (thumbs()[c.candidate_id]; as src) {
+                    <img [src]="src" alt="" loading="lazy" class="w-full h-full" [class]="row.role === 'logo' ? 'object-contain p-1 bg-white' : 'object-cover'" />
+                  } @else {
+                    <lucide-icon [img]="icons.Loader2" class="w-4 h-4 animate-spin text-muted-foreground" />
+                  }
+                  @if (selecting() === key(row.role, c.candidate_id)) {
+                    <lucide-icon [img]="icons.Loader2" class="absolute top-1 right-1 w-4 h-4 animate-spin text-primary" />
+                  } @else if (isSelected(row.role, c.candidate_id)) {
+                    <lucide-icon [img]="icons.Check" class="absolute top-1 right-1 w-4 h-4 rounded-full bg-primary text-primary-foreground" />
+                  }
+                </button>
+              }
+            </div>
+            @if (selectError()[row.role]; as message) {
+              <p class="mt-2 text-xs text-red-400" role="alert">{{ message }}</p>
+            }
+          </div>
+        }
+        <p class="mt-4 text-xs text-muted-foreground">AI-generated images may resemble existing designs. Check before using commercially.</p>
+      }
+    </div>
+  `,
+})
+export class BrandImagesPanelComponent implements OnDestroy {
+  readonly projectId = input.required<string>();
+  readonly tier = input.required<string>();
+  /** The tier's pages changed (a switch, or a finished run that placed
+   * section images): carries the preview's `v` token. */
+  readonly previewChanged = output<{ tier: string; v: number }>();
+
+  protected readonly icons = { Check, ImageIcon, Loader2, Sparkles };
+  protected readonly roles = ROLES;
+  readonly data = signal<BrandImagesResponse | null>(null);
+  readonly loadError = signal('');
+  /** A poll failed and is being retried. */
+  readonly reconnecting = signal(false);
+  readonly starting = signal(false);
+  /** The paid run's price while its inline confirm is shown. */
+  readonly confirming = signal<number | null>(null);
+  readonly startError = signal<StartError | null>(null);
+  /** `role:candidate` of the click in flight. */
+  readonly selecting = signal<string | null>(null);
+  readonly selectError = signal<Record<string, string>>({});
+  /** candidate_id -> object URL. */
+  readonly thumbs = signal<Record<string, string>>({});
+
+  readonly hasResults = computed(() =>
+    (this.data()?.runs ?? []).some((run) => run.candidates.some((c) => this.isPickable(c))),
+  );
+
+  /** Friendly line for the newest run when it didn't produce what was asked. */
+  readonly latestFailure = computed(() => {
+    const run = this.data()?.runs[0];
+    if (!run || this.data()?.run_active) {
+      return '';
+    }
+    const roles = ROLES.map((r) => run.roles[r.role]);
+    if (run.status === 'failed') {
+      if (roles.includes('refused')) {
+        return "We couldn't generate this. Try a different description or upload your own.";
+      }
+      return run.charged_credits > 0
+        ? "We couldn't generate images this time."
+        : "We couldn't generate images this time. You weren't charged.";
+    }
+    const missing = ROLES.filter((r) => run.roles[r.role] && run.roles[r.role] !== 'succeeded');
+    return missing.length === 1 ? `We couldn't create a new ${missing[0].role} this time.` : '';
+  });
+
+  private pollSubscription?: Subscription;
+  /** The start / select request in flight (cancelled on reset). */
+  private startSubscription?: Subscription;
+  private selectSubscription?: Subscription;
+  private thumbSubscriptions: Subscription[] = [];
+  private requestedThumbs = new Set<string>();
+  private wasActive = false;
+
+  constructor(
+    private readonly api: RedoWebsApiService,
+    private readonly wallet: WalletService,
+  ) {
+    // A tier switch reuses this component: start over for the new tier.
+    effect(() => {
+      const projectId = this.projectId();
+      const tier = this.tier();
+      untracked(() => {
+        this.reset();
+        this.poll(projectId, tier);
+      });
+    });
+  }
+
+  ngOnDestroy(): void {
+    this.reset();
+  }
+
+  key(role: BrandImageRole, candidateId: string | null): string {
+    return `${role}:${candidateId ?? 'original'}`;
+  }
+
+  candidatesFor(role: BrandImageRole): BrandImageCandidate[] {
+    return (this.data()?.runs ?? []).flatMap((run) => run.candidates.filter((c) => c.role === role && this.isPickable(c)));
+  }
+
+  isSelected(role: BrandImageRole, candidateId: string | null): boolean {
+    const selection = this.data()?.selections.find((s) => s.role === role);
+    return (selection?.candidate_id ?? null) === candidateId;
+  }
+
+  onStartClick(): void {
+    const d = this.data();
+    if (!d) {
+      return;
+    }
+    this.startError.set(null);
+    if (!d.next_run_included && d.next_run_credits > 0) {
+      this.confirming.set(d.next_run_credits);
+      return;
+    }
+    this.start();
+  }
+
+  start(): void {
+    this.confirming.set(null);
+    if (this.starting()) {
+      return;
+    }
+    this.starting.set(true);
+    this.startError.set(null);
+    const projectId = this.projectId();
+    const tier = this.tier();
+    this.startSubscription = this.api.startBrandImageRun(projectId, tier).subscribe({
+      next: () => {
+        this.starting.set(false);
+        this.poll(projectId, tier);
+      },
+      error: (err: HttpErrorResponse) => {
+        this.starting.set(false);
+        const detail = err.error?.detail;
+        if (err.status === 402 && detail && typeof detail === 'object') {
+          const short = detail as InsufficientCreditsDetail;
+          this.wallet.set(short.balance);
+          this.startError.set({ kind: 'credits', detail: short });
+        } else if (err.status === 409) {
+          // Already running (another tab, or a double click): follow it.
+          this.poll(projectId, tier);
+        } else if (err.status === 403) {
+          this.startError.set({ kind: 'message', text: 'Buy this design first to generate images for it.' });
+        } else {
+          this.startError.set({ kind: 'message', text: 'Something went wrong — please try again.' });
+        }
+      },
+    });
+  }
+
+  select(role: BrandImageRole, candidateId: string | null): void {
+    if (this.selecting() !== null || this.isSelected(role, candidateId)) {
+      return;
+    }
+    this.selecting.set(this.key(role, candidateId));
+    this.selectError.set({ ...this.selectError(), [role]: '' });
+    const before = this.data()?.v;
+    this.selectSubscription = this.api.selectBrandImage(this.projectId(), this.tier(), role, candidateId).subscribe({
+      next: (res) => {
+        this.selecting.set(null);
+        this.data.set(res);
+        if (res.v !== before) {
+          this.previewChanged.emit({ tier: res.tier, v: res.v });
+        }
+      },
+      error: (err: HttpErrorResponse) => {
+        this.selecting.set(null);
+        const message =
+          err.status === 409
+            ? 'A build of this design is running. Try again when Generate all pages / SEO finishes.'
+            : err.status === 404
+              ? 'That image is no longer available.'
+              : "Couldn't switch the image — please try again.";
+        this.selectError.set({ ...this.selectError(), [role]: message });
+      },
+    });
+  }
+
+  loadThumb(candidate: BrandImageCandidate): void {
+    const id = candidate.candidate_id;
+    if (this.requestedThumbs.has(id)) {
+      return;
+    }
+    this.requestedThumbs.add(id);
+    this.thumbSubscriptions.push(
+      this.api.getBrandImageBlob(this.projectId(), this.tier(), id).subscribe({
+        next: (blob) => {
+          const previous = this.thumbs()[id];
+          if (previous) {
+            URL.revokeObjectURL(previous);
+          }
+          this.thumbs.set({ ...this.thumbs(), [id]: URL.createObjectURL(blob) });
+        },
+        error: () => this.requestedThumbs.delete(id),
+      }),
+    );
+  }
+
+  /** GET until the run is no longer active (once when nothing runs).
+   * Transient failures (offline, 5xx, 429) are retried with a short
+   * backoff while "Reconnecting…" shows; it gives up after
+   * MAX_POLL_RETRIES failures in a row, or at once on any other error. */
+  private poll(projectId: string, tier: string): void {
+    this.pollSubscription?.unsubscribe();
+    this.pollSubscription = timer(0, POLL_INTERVAL_MS)
+      .pipe(
+        switchMap(() => this.api.getBrandImages(projectId, tier)),
+        takeWhile((res) => res.run_active, true),
+        retry({
+          count: MAX_POLL_RETRIES,
+          resetOnSuccess: true,
+          delay: (err: HttpErrorResponse, attempt) => {
+            if (!isTransient(err)) {
+              return throwError(() => err);
+            }
+            this.reconnecting.set(true);
+            return timer(Math.min(1000 * 2 ** (attempt - 1), 8000));
+          },
+        }),
+      )
+      .subscribe({
+        next: (res) => this.apply(res),
+        error: () => this.giveUpPolling(),
+      });
+  }
+
+  private giveUpPolling(): void {
+    this.reconnecting.set(false);
+    this.loadError.set("Couldn't load your images — refresh the page to try again.");
+    const d = this.data();
+    if (d?.run_active) {
+      this.data.set({ ...d, run_active: false });
+    }
+    if (this.wasActive) {
+      this.wasActive = false;
+      this.wallet.refresh();
+    }
+  }
+
+  private apply(res: BrandImagesResponse): void {
+    this.reconnecting.set(false);
+    this.loadError.set('');
+    this.data.set(res);
+    if (res.run_active) {
+      this.wasActive = true;
+      return;
+    }
+    if (this.wasActive) {
+      this.wasActive = false;
+      // A paid run is charged when it settles.
+      this.wallet.refresh();
+      // New sites: section images are placed into the pages automatically.
+      if (res.runs[0]?.roles['section'] === 'succeeded') {
+        this.previewChanged.emit({ tier: res.tier, v: res.v });
+      }
+    }
+  }
+
+  private isPickable(candidate: BrandImageCandidate): boolean {
+    return candidate.passed && !!candidate.image_url && (candidate.role === 'logo' || candidate.role === 'hero');
+  }
+
+  private reset(): void {
+    this.pollSubscription?.unsubscribe();
+    this.startSubscription?.unsubscribe();
+    this.selectSubscription?.unsubscribe();
+    this.starting.set(false);
+    this.thumbSubscriptions.forEach((sub) => sub.unsubscribe());
+    this.thumbSubscriptions = [];
+    for (const url of Object.values(this.thumbs())) {
+      URL.revokeObjectURL(url);
+    }
+    this.thumbs.set({});
+    this.requestedThumbs.clear();
+    this.data.set(null);
+    this.loadError.set('');
+    this.reconnecting.set(false);
+    this.startError.set(null);
+    this.confirming.set(null);
+    this.selecting.set(null);
+    this.selectError.set({});
+    this.wasActive = false;
+  }
+}
