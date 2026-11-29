@@ -16,7 +16,7 @@ import logging
 import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
@@ -24,6 +24,7 @@ from ..auth.dependencies import get_current_user
 from ..config import get_settings
 from ..db.session import get_db
 from ..models import Project, User
+from ..rate_limit import limiter, user_or_ip
 from ..schemas.brand_images import (
     BrandImageCandidate,
     BrandImageRun,
@@ -160,9 +161,11 @@ ACTIVE_RUN_DETAIL = "Images for this design are already being generated"
 
 
 @router.post("/projects/{project_id}/tiers/{tier}/brand-images", response_model=BrandImageRunStartResponse)
+@limiter.limit(get_settings().rate_limit_image_run, key_func=user_or_ip)
 def start_brand_image_run(
     project_id: str,
     tier: str,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> BrandImageRunStartResponse:
@@ -212,10 +215,12 @@ def start_brand_image_run(
 
 
 @router.post("/projects/{project_id}/tiers/{tier}/brand-images/select", response_model=BrandImagesResponse)
+@limiter.limit(get_settings().rate_limit_image_select, key_func=user_or_ip)
 def select_brand_image(
     project_id: str,
     tier: str,
     payload: BrandImageSelectRequest,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> BrandImagesResponse:
@@ -258,10 +263,12 @@ def select_brand_image(
 
 
 @router.get("/projects/{project_id}/tiers/{tier}/brand-images/{candidate_id}")
+@limiter.limit(get_settings().rate_limit_image_serve, key_func=user_or_ip)
 def serve_brand_image(
     project_id: str,
     tier: str,
     candidate_id: str,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> FileResponse:

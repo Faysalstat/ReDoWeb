@@ -121,6 +121,16 @@ class Settings(BaseSettings):
     # Wizard logo/hero uploads (routers/drafts.py). Separate from submit:
     # a user may re-upload a few times per wizard step.
     rate_limit_draft_upload: str = "20/minute"
+    # Phase 2 signed-in routes (T9.1), keyed per user (rate_limit.user_or_ip,
+    # IP when there's no valid token). image_run: POST .../brand-images
+    # (starts a paid/included image run); image_select: POST
+    # .../brand-images/select; image_serve: candidate image GETs (project
+    # and draft); draft_save: PATCH /drafts/{id} (wizard autosave on Next).
+    # slowapi syntax; ";" joins several limits.
+    rate_limit_image_run: str = "5/minute;30/day"
+    rate_limit_image_select: str = "60/minute"
+    rate_limit_image_serve: str = "240/minute"
+    rate_limit_draft_save: str = "60/minute"
     # Client IP behind a reverse proxy (rate_limit.client_ip), used as the
     # rate-limit key and as projects.submitted_ip. trusted_proxy_hops is how
     # many proxies in front of the app append to X-Forwarded-For; the client

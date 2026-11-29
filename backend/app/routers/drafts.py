@@ -23,7 +23,7 @@ from ..auth.dependencies import get_current_user
 from ..config import get_settings
 from ..db.session import get_db
 from ..models import ProjectDraft, User
-from ..rate_limit import limiter
+from ..rate_limit import limiter, user_or_ip
 from ..schemas.draft import (
     DraftBatchSummary,
     DraftCreateRequest,
@@ -106,9 +106,11 @@ def get_draft(
 
 
 @router.patch("/drafts/{draft_id}", response_model=DraftResponse)
+@limiter.limit(get_settings().rate_limit_draft_save, key_func=user_or_ip)
 def patch_draft(
     draft_id: uuid.UUID,
     payload: DraftPatchRequest,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> DraftResponse:
@@ -200,9 +202,11 @@ def clear_image(
 
 
 @router.get("/drafts/{draft_id}/images/{candidate_id}")
+@limiter.limit(get_settings().rate_limit_image_serve, key_func=user_or_ip)
 def serve_draft_image(
     draft_id: uuid.UUID,
     candidate_id: str,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> FileResponse:

@@ -41,6 +41,9 @@ import {
 
 const IMAGE_ROLES: readonly DraftImageRole[] = ['logo', 'hero'];
 
+/** Save on Next answered 429 (PATCH /drafts/{id} rate limit). */
+const SAVE_RATE_LIMITED_MESSAGE = 'Saving too often — wait a moment and press Next again.';
+
 function isImageStep(id: StepId): id is DraftImageRole {
   return id === 'logo' || id === 'hero';
 }
@@ -255,7 +258,11 @@ export class NewSiteWizardComponent implements OnInit, OnDestroy {
           this.load();
           return;
         }
-        this.saveError.set(this.messageFor(err, "We couldn't save this step. Please try again."));
+        this.saveError.set(
+          err.status === 429
+            ? SAVE_RATE_LIMITED_MESSAGE
+            : this.messageFor(err, "We couldn't save this step. Please try again."),
+        );
       },
     });
   }
@@ -491,6 +498,10 @@ export class NewSiteWizardComponent implements OnInit, OnDestroy {
         this.saveError.set(message);
         return;
       }
+      case 429:
+        // The PATCH (save) or the submit itself was rate limited.
+        this.saveError.set("You're doing that a lot — please wait a minute and try again.");
+        return;
       case 503:
         this.saveError.set(
           this.messageFor(err, "We can't take new sites right now. Your answers are saved, please try again in a few minutes."),

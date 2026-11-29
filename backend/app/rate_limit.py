@@ -1,9 +1,11 @@
 import ipaddress
 import logging
+import uuid
 
 from fastapi import Request
 from slowapi import Limiter
 
+from .auth.jwt import InvalidTokenError, decode_access_token
 from .config import get_settings
 
 logger = logging.getLogger(__name__)
@@ -89,6 +91,30 @@ def client_ip(request: Request) -> str | None:
 def rate_limit_key(request: Request) -> str:
     # Same fallback as slowapi's get_remote_address when there's no client.
     return client_ip(request) or "127.0.0.1"
+
+
+def _bearer_user_id(request: Request) -> uuid.UUID | None:
+    """The user id of a valid, unexpired bearer token (verified the same
+    way get_current_user does, no DB lookup), else None."""
+    scheme, _, token = (request.headers.get("authorization") or "").partition(" ")
+    token = token.strip()
+    if scheme.lower() != "bearer" or not token:
+        return None
+    try:
+        return decode_access_token(token)
+    except InvalidTokenError:
+        return None
+
+
+def user_or_ip(request: Request) -> str:
+    """Key for signed-in routes (T9.1): `user:{id}` with a valid bearer
+    token, so users behind one office NAT don't share a bucket, else
+    `ip:{client ip}`. slowapi calls this before the endpoint body, so the
+    token is verified here. The prefixes keep the two key spaces apart."""
+    user_id = _bearer_user_id(request)
+    if user_id is not None:
+        return f"user:{user_id}"
+    return f"ip:{rate_limit_key(request)}"
 
 
 # Shared Limiter instance -- imported by both main.py (to register it on the

@@ -71,6 +71,23 @@ Then fill in `G:\Current Works\ReDoWebs\backend\.env`:
 
 | `REDOWEBS_PAYMENTS_MODE` | local testing without PayPal | `paypal` (default) or `mock`. **`mock` makes every payment succeed instantly** — checkout shows a "Complete test payment" button instead of PayPal, and the credits are added through the same code path as a real purchase. Only honoured while `REDOWEBS_FRONTEND_URL` is `localhost`/`127.0.0.1`, so it can't hand out free credits on a deployment. Test purchases are stored with `source="mock"` and never count as revenue |
 
+Rate limits (optional, slowapi syntax, `;` joins several limits). The
+Phase 2 ones below are counted **per signed-in user** (`rate_limit.user_or_ip`:
+the user id from a valid bearer token, else the client IP), so people behind
+one office NAT don't share a bucket. The older limits (`REDOWEBS_RATE_LIMIT_AUTH`
+`10/minute`, `_SUBMIT` `5/minute` incl. `/projects/new-site`, `_DRAFT_UPLOAD`
+`20/minute`, `_CHECKOUT` `10/minute`) stay keyed by client IP.
+
+| Variable | Default | Route |
+|---|---|---|
+| `REDOWEBS_RATE_LIMIT_IMAGE_RUN` | `5/minute;30/day` | `POST /projects/{id}/tiers/{tier}/brand-images` (start a logo & hero run) |
+| `REDOWEBS_RATE_LIMIT_IMAGE_SELECT` | `60/minute` | `POST .../brand-images/select` |
+| `REDOWEBS_RATE_LIMIT_IMAGE_SERVE` | `240/minute` | `GET .../brand-images/{candidate_id}` and `GET /drafts/{id}/images/{candidate_id}` |
+| `REDOWEBS_RATE_LIMIT_DRAFT_SAVE` | `60/minute` | `PATCH /drafts/{id}` (wizard save on Next) |
+
+The limiter keeps its counts in process memory, so they reset on restart and
+are per API process.
+
 Without the PayPal variables the checkout page says payments aren't available
 yet; everything else works. See `docs/paypal-payments-plan.md` for the PayPal
 business-account settings card payments need.

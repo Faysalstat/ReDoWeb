@@ -34,6 +34,10 @@ function isTransient(err: unknown): boolean {
   const status = err instanceof HttpErrorResponse ? err.status : 0;
   return status === 0 || status === 429 || status >= 500;
 }
+
+/** Start / switch answered 429 (backend rate limit). */
+const RATE_LIMITED_MESSAGE = "You're doing that a lot — please wait a minute and try again.";
+
 const ROLES: { role: BrandImageRole; label: string }[] = [
   { role: 'logo', label: 'Logo' },
   { role: 'hero', label: 'Hero' },
@@ -327,6 +331,8 @@ export class BrandImagesPanelComponent implements OnDestroy {
           this.poll(projectId, tier);
         } else if (err.status === 403) {
           this.startError.set({ kind: 'message', text: 'Buy this design first to generate images for it.' });
+        } else if (err.status === 429) {
+          this.startError.set({ kind: 'message', text: RATE_LIMITED_MESSAGE });
         } else {
           this.startError.set({ kind: 'message', text: 'Something went wrong — please try again.' });
         }
@@ -356,7 +362,9 @@ export class BrandImagesPanelComponent implements OnDestroy {
             ? 'A build of this design is running. Try again when Generate all pages / SEO finishes.'
             : err.status === 404
               ? 'That image is no longer available.'
-              : "Couldn't switch the image — please try again.";
+              : err.status === 429
+                ? RATE_LIMITED_MESSAGE
+                : "Couldn't switch the image — please try again.";
         this.selectError.set({ ...this.selectError(), [role]: message });
       },
     });
