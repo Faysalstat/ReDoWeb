@@ -419,8 +419,12 @@ IMAGE_GENERATION_PURPOSE = "image_generation"
 ALLOWED_IMAGE_MIME_TYPES = frozenset({"image/png", "image/jpeg", "image/webp"})
 _MIME_ALIASES = {"image/jpg": "image/jpeg", "image/pjpeg": "image/jpeg"}
 
-# Per-request network timeout; _post_with_hard_deadline adds its margin on
-# top, so one image call can never take longer than ~2 min (PRD §7).
+# Per-request network timeout; _post_with_hard_deadline adds its 30 s margin
+# on top, so one attempt is capped at ~2 min. _post_with_retry can make up to
+# 3 attempts with backoff (longer if the provider sends Retry-After), so one
+# request's worst case is ~6 min. generate_images runs its requests in
+# parallel (IMAGE_MAX_CONCURRENCY), so a call with n <= that cap has the same
+# worst case; pass a smaller `timeout` to bound it further.
 DEFAULT_IMAGE_TIMEOUT_SECONDS = 90.0
 # One image per request (as the trial script does); n requests run in
 # parallel, at most this many at once.

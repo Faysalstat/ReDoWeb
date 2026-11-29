@@ -16,6 +16,8 @@ COPY app ./app
 COPY alembic ./alembic
 COPY alembic.ini .
 COPY prompts ./prompts
+# Optional local fonts for the new-site logo lockup (see assets/fonts/README.md).
+COPY assets ./assets
 # Opt-in API+worker-in-one-container entrypoint for Railway (see the script's
 # header) -- not the default CMD, which the compose files rely on.
 COPY start.sh .

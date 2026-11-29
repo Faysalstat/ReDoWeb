@@ -282,6 +282,52 @@ def _load_font(font_path: Path | None, size: int) -> ImageFont.FreeTypeFont | Im
     return ImageFont.load_default(size=size)
 
 
+# Local font files for render_logo_full (backend/assets/fonts/, see the
+# README there). Nothing is ever downloaded; with no matching file the
+# lockup uses Pillow's bundled default font.
+FONTS_DIR = Path(__file__).resolve().parents[2] / "assets" / "fonts"
+_FONT_SUFFIXES = (".ttf", ".otf")
+# Preferred weights for a logo lockup, best first ("" = no weight in the name).
+_FONT_WEIGHT_ORDER = ("bold", "semibold", "extrabold", "medium", "black", "", "regular")
+
+
+def _font_key(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+def resolve_font_file(family: str | None, fonts_dir: Path | None = None) -> Path | None:
+    """A TTF/OTF in fonts_dir whose family matches `family` (e.g. "Inter
+    Tight" -> InterTight-Bold.ttf, "Inter Tight.ttf", InterTight[wght].ttf),
+    preferring bold weights. The family name is only compared, never used to
+    build a path, and a match must resolve inside fonts_dir. None when
+    nothing matches or the folder doesn't exist."""
+    wanted = _font_key(family or "")
+    base = Path(fonts_dir) if fonts_dir is not None else FONTS_DIR
+    if not wanted or not base.is_dir():
+        return None
+    base = base.resolve()
+    matches: list[tuple[int, str, Path]] = []
+    for path in base.iterdir():
+        if path.suffix.lower() not in _FONT_SUFFIXES:
+            continue
+        stem = re.sub(r"\[.*?\]", "", path.stem)
+        family_part, _, weight_part = stem.partition("-")
+        if _font_key(family_part) != wanted:
+            continue
+        resolved = path.resolve()
+        if not resolved.is_relative_to(base) or not resolved.is_file():
+            continue
+        weight = _font_key(weight_part.replace("Italic", "").replace("italic", ""))
+        if "italic" in weight_part.lower():
+            rank = len(_FONT_WEIGHT_ORDER) + 1
+        elif weight in _FONT_WEIGHT_ORDER:
+            rank = _FONT_WEIGHT_ORDER.index(weight)
+        else:
+            rank = len(_FONT_WEIGHT_ORDER)
+        matches.append((rank, path.name.lower(), resolved))
+    return min(matches)[2] if matches else None
+
+
 def _clean_site_name(site_name: str | None) -> str:
     name = re.sub(r"\s+", " ", site_name or "").strip()
     name = "".join(ch for ch in name if ch.isprintable())

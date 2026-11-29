@@ -161,10 +161,12 @@ def build_brand_files(
         mark = _mark(logo)
         palette = []
         site_name = ""
+        font_path = None
         if blueprint is not None:
             colors = blueprint.meta.colors
             palette = [colors.primary, colors.secondary, colors.accent]
             site_name = blueprint.meta.site_name
+            font_path = image_postprocess.resolve_font_file(blueprint.meta.fonts.heading)
         light, dark = image_postprocess.logo_variants(mark, palette)
         dark_rel = brand_assets_service.find(project_root, DARK_LOGO_ROLE) if logo_path is None else None
         if dark_rel is not None:
@@ -174,7 +176,7 @@ def build_brand_files(
             "brand/logo-light.png": image_postprocess.to_png_bytes(light),
             "brand/logo-dark.png": image_postprocess.to_png_bytes(dark),
             "brand/logo-full.png": image_postprocess.to_png_bytes(
-                image_postprocess.render_logo_full(mark, site_name, font_path=None)
+                image_postprocess.render_logo_full(mark, site_name, font_path=font_path)
             ),
         }
         favicons = image_postprocess.make_favicons(mark)

@@ -4,6 +4,7 @@ favicons, placeholder tel:/mailto: unlinking). A redesign ZIP is unchanged."""
 import io
 import json
 import zipfile
+from pathlib import Path
 
 import pytest
 from PIL import Image
@@ -273,6 +274,26 @@ def test_image_failure_still_builds_zip_without_brand(storage, monkeypatch):
     assert not any(n.startswith("brand/") or n.startswith("favicon") for n in names)
     assert {"index.html", "REPLACE-BEFORE-LAUNCH.md"} <= names
     assert "tel:" not in archive.read("index.html").decode("utf-8")
+
+
+def test_logo_full_uses_local_heading_font_when_present(storage, monkeypatch):
+    _project(storage)
+    seen = {}
+    font = Path("/fonts/Inter-Bold.ttf")
+    real_render = image_postprocess.render_logo_full
+
+    def resolve(family, fonts_dir=None):
+        seen["family"] = family
+        return font
+
+    def render(mark, site_name, font_path=None, **kwargs):
+        seen["font_path"] = font_path
+        return real_render(mark, site_name, None, **kwargs)
+
+    monkeypatch.setattr(image_postprocess, "resolve_font_file", resolve)
+    monkeypatch.setattr(image_postprocess, "render_logo_full", render)
+    assert "brand/logo-full.png" in _zip(storage).namelist()
+    assert seen == {"family": "Inter", "font_path": font}
 
 
 def test_corrupt_logo_still_builds_zip(storage):

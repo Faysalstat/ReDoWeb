@@ -4,7 +4,8 @@ Pure functions, no DB and no routes. The run task (M3 R2) builds an
 `ImageBrief` from the project's reviewed blueprint (+ the wizard answers for
 new sites), builds one prompt per role, generates candidates through
 `openrouter_client.generate_images`, and keeps only candidates for which
-`passes()` is true. Batching/regeneration (`run_batch`) is a later task.
+`passes()` is true. `run_batch` (T2.4, end of this module) does one role's
+generate -> post-process -> safe re-encode -> QC -> regenerate-once loop.
 
 Rules kept in code, not left to the model (PRD-phase2 §6, FR-P2-34):
 - Every prompt ends with the fixed clauses: original design, no existing
@@ -36,14 +37,24 @@ import logging
 import re
 import tempfile
 import unicodedata
+import uuid
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Literal
 
-from app.ai import brief_industries
+from PIL import Image
+
+from app.ai import brief_industries, image_postprocess
 from app.ai.blueprint_schema import BlueprintDocument
 from app.ai.brief_blueprint import DEFAULT_STYLE_CARD, STYLE_CARDS
-from app.ai.openrouter_client import vision_json_chat
+from app.ai.errors import OpenRouterError
+from app.ai.openrouter_client import (
+    IMAGE_MAX_CONCURRENCY,
+    GeneratedImage,
+    generate_images,
+    vision_json_chat,
+)
+from app.services.brand_assets_service import BrandAssetError, process_generated_image
 
 logger = logging.getLogger(__name__)
 
@@ -460,3 +471,338 @@ def user_safe_qc(qc: QcResult | dict | None) -> dict:
     score = data.get("score_1_5")
     out["score_1_5"] = score if isinstance(score, int) and not isinstance(score, bool) and 1 <= score <= 5 else None
     return out
+
+
+# --- Batch: generate -> post-process -> QC -> regenerate once (T2.4) ---------
+#
+# One call = one role (logo, hero or section) of one run. Pure library: no DB,
+# no usage logging (the caller logs `generation_usage` as
+# purpose="image_generation" and `qc_usage` as purpose="image_qc").
+#
+# Per slot: generate -> safety guard on the raw bytes (process_generated_image:
+# byte cap, PNG/JPEG/WEBP only, MAX_PIXELS checked from the header before
+# decoding, metadata dropped; re-encoded losslessly as PNG) -> role
+# post-processing -> final re-encode through process_generated_image (logo
+# PNG, hero/section WEBP) -> written to disk -> QC. A slot that fails (no
+# image, rejected by a check, QC fail) is regenerated once, free; after that
+# whatever passed is returned, possibly fewer than n. Failed candidates'
+# files are deleted, so only passers stay on disk.
+#
+# A generate call that raises OpenRouterError (every request of the call
+# failed in transport, after the client's own retries) is not repeated:
+# its slots count as failed without a second try, which keeps a run's worst
+# case at one round of timeouts. A call that completed but returned fewer
+# images than asked (refusal, filter, partial transport failure) leaves the
+# missing slots to the regenerate round.
+#
+# Logo light/dark variants are not written here: brand_swap_service and
+# new_site_zip derive them from the candidate with logo_variants.
+# Reference images (§6.6, "picked hero as reference for sections") are not
+# used in v1.
+
+LOGO_SIZE = 1024
+# Logo checks on the background-removed (untrimmed) image: the share of
+# transparent pixels must show a removed flat background but still a mark.
+LOGO_MIN_TRANSPARENCY = 0.25
+LOGO_MAX_TRANSPARENCY = 0.995
+# role -> (target size, min side before the one allowed upscale). Section is 4:3.
+PHOTO_TARGETS: dict[str, tuple[tuple[int, int], int]] = {
+    "hero": ((1920, 1080), 540),
+    "section": ((1200, 900), 450),
+}
+# Cap on the raw bytes one generated image may have (never stored raw).
+MAX_GENERATED_IMAGE_BYTES = 20 * 1024 * 1024
+# Guard pass max side: large enough that the role step decides the size.
+_GUARD_MAX_SIDE = 4096
+_ID_PREFIX_RE = re.compile(r"^[A-Za-z0-9]{1,16}$")
+_REL_DIR_PART_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+MAX_REJECT_REASON_CHARS = 300
+
+GenerateFn = Callable[..., Any]
+QcFn = Callable[..., QcResult]
+
+
+class CandidateRejected(Exception):
+    """One generated image failed a code check (internal reason)."""
+
+
+@dataclass
+class Candidate:
+    id: str
+    role: str
+    path: str  # relative to the project root, e.g. brand_candidates/pro/1/<id>.png
+    slot: int
+    attempt: int  # 1 = first try, 2 = the free regenerate
+    qc: dict  # QcResult.to_dict(): admin view only
+    subject: str | None = None
+
+    def record(self) -> dict:
+        """The image_batches.candidates entry: user-safe QC only."""
+        qc = user_safe_qc(self.qc)
+        return {"id": self.id, "path": self.path, "passed": True, "qc": qc}
+
+
+@dataclass
+class BatchResult:
+    role: str
+    requested: int
+    # "succeeded" (>= 1 passed) | "refused" (calls completed, no image ever
+    # came back) | "failed" (every call failed in transport, or images came
+    # back but none passed). Refused and failed are both free (FR-P2-35/48).
+    status: str = "failed"
+    candidates: list[Candidate] = field(default_factory=list)  # passed only
+    rejected: list[dict] = field(default_factory=list)  # {slot, attempt, stage, reason, qc?}: logs/admin
+    generation_usage: dict = field(default_factory=lambda: _empty_usage())
+    qc_usage: dict = field(default_factory=lambda: _empty_usage())
+    generation_calls: int = 0
+    qc_calls: int = 0
+    error: str | None = None  # internal only
+
+    @property
+    def passed_count(self) -> int:
+        return len(self.candidates)
+
+    def records(self) -> list[dict]:
+        return [c.record() for c in self.candidates]
+
+
+def _empty_usage() -> dict:
+    return {"prompt_tokens": 0, "completion_tokens": 0, "cost": None}
+
+
+def _add_usage(total: dict, usage: Any) -> None:
+    if not isinstance(usage, dict):
+        return
+    for key in ("prompt_tokens", "completion_tokens"):
+        value = usage.get(key)
+        if isinstance(value, int) and not isinstance(value, bool):
+            total[key] += value
+    cost = usage.get("cost")
+    if isinstance(cost, (int, float)) and not isinstance(cost, bool):
+        total["cost"] = (total["cost"] or 0.0) + cost
+
+
+def candidate_dir(project_root: Path, rel_dir: str) -> Path:
+    """Resolved out dir for `rel_dir` (e.g. "brand_candidates/pro/1"), which
+    must be a plain relative path of safe segments inside project_root.
+    Raises ValueError (programmer error: the caller builds rel_dir)."""
+    parts = PurePosixPath(rel_dir).parts if isinstance(rel_dir, str) else ()
+    if not parts or "\\" in rel_dir or any(not _REL_DIR_PART_RE.match(p) for p in parts):
+        raise ValueError(f"invalid candidate dir {rel_dir!r}")
+    root = Path(project_root).resolve()
+    out = (root / Path(*parts)).resolve()
+    if not out.is_relative_to(root) or out == root:
+        raise ValueError(f"candidate dir {rel_dir!r} escapes the project folder")
+    return out
+
+
+def postprocess_candidate(role: str, data: bytes, *, max_bytes: int = MAX_GENERATED_IMAGE_BYTES) -> tuple[bytes, str]:
+    """Raw model bytes -> (final file bytes, ext). Raises CandidateRejected."""
+    try:
+        guarded = process_generated_image(data, "logo", max_bytes=max_bytes, max_side=_GUARD_MAX_SIDE)
+        img = image_postprocess.load_image(guarded.data)
+        if role == "logo":
+            mark = image_postprocess.remove_flat_background(img)
+            coverage = image_postprocess.transparency_coverage(mark)
+            if not LOGO_MIN_TRANSPARENCY <= coverage <= LOGO_MAX_TRANSPARENCY:
+                raise CandidateRejected(f"logo background not removable (transparent share {coverage:.2f})")
+            if not image_postprocess.mark_bbox_ok(mark):
+                raise CandidateRejected("logo mark is tiny or off-centre")
+            final = image_postprocess.trim_and_square(mark, size=LOGO_SIZE)
+            max_side = LOGO_SIZE
+        else:
+            target, min_side = PHOTO_TARGETS[role]
+            final = image_postprocess.fit_size(img, target, min_side)
+            max_side = max(target)
+        processed = process_generated_image(
+            image_postprocess.to_png_bytes(final), role, max_bytes=max(max_bytes, MAX_GENERATED_IMAGE_BYTES),
+            max_side=max_side,
+        )
+    except BrandAssetError as exc:
+        raise CandidateRejected(str(exc)) from exc
+    except image_postprocess.ImagePostprocessError as exc:
+        raise CandidateRejected(str(exc)) from exc
+    return processed.data, processed.ext
+
+
+def logo_on_white(png: bytes) -> bytes:
+    """The transparent logo flattened onto #FFFFFF, as an RGB PNG (QC input only)."""
+    mark = image_postprocess.load_image(png)
+    flat = Image.new("RGBA", mark.size, (255, 255, 255, 255))
+    flat.alpha_composite(mark)
+    return image_postprocess.to_png_bytes(flat.convert("RGB"))
+
+
+def _slot_prompts(role: str, brief: ImageBrief, n: int, subjects: list[str] | None) -> list[tuple[str, str | None]]:
+    if role != "section":
+        prompt = build_prompt(role, brief)
+        return [(prompt, None)] * n
+    pool = [s for s in (subjects or []) if sanitize_text(s, 1)] or section_subjects(brief, n) or ["the business"]
+    picked = [pool[i % len(pool)] for i in range(n)]
+    return [(build_prompt(role, brief, subject=s), sanitize_text(s, MAX_SUBJECT_CHARS)) for s in picked]
+
+
+def run_batch(
+    role: str,
+    brief: ImageBrief,
+    *,
+    n: int,
+    model: str,
+    qc_model: str,
+    min_score: int,
+    project_root: Path,
+    rel_dir: str,
+    id_prefix: str = "c",
+    subjects: list[str] | None = None,
+    max_bytes: int = MAX_GENERATED_IMAGE_BYTES,
+    generate: GenerateFn = generate_images,
+    qc: QcFn = qc_candidate,
+) -> BatchResult:
+    """Generates up to n passing candidates for one role.
+
+    Files are written to project_root/rel_dir/{id}.{ext} (rel_dir like
+    "brand_candidates/{tier}/{run}", built by the caller) and each passed
+    candidate's `path` is "{rel_dir}/{id}.{ext}", relative to the project
+    root. The caller must build rel_dir as exactly
+    "brand_candidates/{tier}/{run}": brand_swap_service.resolve_candidate_path
+    only serves candidates under brand_candidates/{tier}/. Candidate ids are "{id_prefix}-{role}-{slot}{a|b}-{12 hex}" (a
+    random uuid4 part), so they are unique per (project, tier) across roles
+    and runs; pass the run number as id_prefix (e.g. "r2") for readability.
+    They match draft_service.valid_candidate_id.
+
+    `subjects` are the section subjects (default section_subjects(brief, n)),
+    cycled when shorter than n; ignored for logo/hero. Never raises for
+    content or provider failures (see BatchResult.status); raises ValueError
+    for bad arguments."""
+    if role not in ROLES:
+        raise ValueError(f"unknown role {role!r}")
+    if not isinstance(n, int) or n < 1:
+        raise ValueError("n must be at least 1")
+    if not isinstance(min_score, int) or not 1 <= min_score <= 5:
+        raise ValueError("min_score must be 1-5")
+    if not _ID_PREFIX_RE.match(id_prefix or ""):
+        raise ValueError(f"invalid id_prefix {id_prefix!r}")
+    out_dir = candidate_dir(project_root, rel_dir)
+    rel_base = "/".join(PurePosixPath(rel_dir).parts)
+
+    result = BatchResult(role=role, requested=n)
+    prompts = _slot_prompts(role, brief, n, subjects)
+    calls_completed = 0
+    images_received = 0
+    transport_errors: list[str] = []
+
+    def reject(slot: int, attempt: int, stage: str, reason: str, qc_dict: dict | None = None) -> None:
+        entry = {"slot": slot, "attempt": attempt, "stage": stage, "reason": reason[:MAX_REJECT_REASON_CHARS]}
+        if qc_dict is not None:
+            entry["qc"] = qc_dict
+        result.rejected.append(entry)
+
+    def generate_round(slots: list[int]) -> dict[int, GeneratedImage | None | OpenRouterError]:
+        nonlocal calls_completed, images_received
+        outcome: dict[int, GeneratedImage | None | OpenRouterError] = {}
+        groups: dict[str, list[int]] = {}
+        for slot in slots:
+            groups.setdefault(prompts[slot][0], []).append(slot)
+        for prompt, group in groups.items():
+            # n <= IMAGE_MAX_CONCURRENCY per call: one round of parallel requests.
+            for start in range(0, len(group), IMAGE_MAX_CONCURRENCY):
+                chunk = group[start : start + IMAGE_MAX_CONCURRENCY]
+                result.generation_calls += 1
+                try:
+                    gen = generate(prompt, model=model, n=len(chunk), aspect_ratio=ROLE_ASPECT[role])
+                except OpenRouterError as exc:
+                    transport_errors.append(str(exc)[:MAX_QC_ERROR_CHARS])
+                    for slot in chunk:
+                        outcome[slot] = exc
+                    continue
+                calls_completed += 1
+                _add_usage(result.generation_usage, gen.usage)
+                images = list(gen.images or [])[: len(chunk)]
+                images_received += len(images)
+                for index, slot in enumerate(chunk):
+                    outcome[slot] = images[index] if index < len(images) else None
+        return outcome
+
+    def try_slot(slot: int, attempt: int, image: GeneratedImage) -> bool:
+        try:
+            data, ext = postprocess_candidate(role, image.data, max_bytes=max_bytes)
+        except CandidateRejected as exc:
+            reject(slot, attempt, "postprocess", str(exc))
+            return False
+        candidate_id = f"{id_prefix}-{role}-{slot}{'ab'[attempt - 1]}-{uuid.uuid4().hex[:12]}"
+        filename = f"{candidate_id}.{ext}"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        target = (out_dir / filename).resolve()
+        if target.parent != out_dir:  # can't happen with a server-built name; belt and braces
+            raise ValueError("candidate path escapes the candidate dir")
+        target.write_bytes(data)
+        subject = prompts[slot][1]
+        result.qc_calls += 1
+        if role == "logo":
+            # QC sees the mark on pure white: a vision model may render alpha as
+            # black or a checkerboard and fail background_is_plain. The file
+            # kept on disk stays the transparent PNG.
+            qc_input: bytes | Path = logo_on_white(data)
+            qc_mime = "image/png"
+        else:
+            qc_input, qc_mime = target, "image/webp"
+        verdict = qc(qc_input, role, brief, model=qc_model, mime=qc_mime, subject=subject)
+        _add_usage(result.qc_usage, getattr(verdict, "usage", None))
+        qc_dict = verdict.to_dict() if isinstance(verdict, QcResult) else {}
+        if not passes(verdict if isinstance(verdict, QcResult) else None, role, min_score=min_score):
+            target.unlink(missing_ok=True)
+            reject(slot, attempt, "qc", "did not pass the quality check", qc_dict)
+            return False
+        result.candidates.append(
+            Candidate(id=candidate_id, role=role, path=f"{rel_base}/{filename}", slot=slot, attempt=attempt,
+                      qc=qc_dict, subject=subject)
+        )
+        return True
+
+    def run_round(slots: list[int], attempt: int) -> list[int]:
+        """Runs one round; returns the slots worth regenerating."""
+        again: list[int] = []
+        for slot, outcome in generate_round(slots).items():
+            if isinstance(outcome, OpenRouterError):
+                reject(slot, attempt, "generate", "image request failed")
+            elif outcome is None:
+                reject(slot, attempt, "generate", "no image returned")
+                again.append(slot)
+            elif not try_slot(slot, attempt, outcome):
+                again.append(slot)
+        return sorted(again)
+
+    retry = run_round(list(range(n)), 1)
+    if retry:
+        run_round(retry, 2)  # the one free regenerate; its failures are final
+
+    result.candidates.sort(key=lambda c: c.slot)
+    if result.candidates:
+        result.status = "succeeded"
+    elif calls_completed == 0:
+        result.status, result.error = "failed", (transport_errors[0] if transport_errors else "no image request completed")
+    elif images_received == 0:
+        result.status, result.error = "refused", "the image model returned no image"
+    else:
+        result.status, result.error = "failed", "no candidate passed the checks"
+
+    logger.info(
+        "image batch %s: %d/%d passed (%s)",
+        role,
+        result.passed_count,
+        n,
+        result.status,
+        extra={
+            "event": "image_gen.batch_completed",
+            "role": role,
+            "model": model,
+            "requested": n,
+            "passed": result.passed_count,
+            "status": result.status,
+            "rejected": len(result.rejected),
+            "generation_calls": result.generation_calls,
+            "qc_calls": result.qc_calls,
+            "cost_usd": result.generation_usage["cost"],
+        },
+    )
+    return result
