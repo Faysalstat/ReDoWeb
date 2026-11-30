@@ -48,6 +48,9 @@ import { AuthService } from '../../core/auth.service';
         <a class="shell-aside-link" routerLink="/admin/prompt-templates" ariaCurrentWhenActive="page" routerLinkActive="active"
           >Prompt templates</a
         >
+        <a class="shell-aside-link" routerLink="/admin/trusted-companies" ariaCurrentWhenActive="page" routerLinkActive="active"
+          >Trusted companies</a
+        >
         <a class="shell-aside-link" routerLink="/admin/cost-gate" ariaCurrentWhenActive="page" routerLinkActive="active"
           >Cost gate</a
         >

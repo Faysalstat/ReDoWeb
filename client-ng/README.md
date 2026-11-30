@@ -75,10 +75,9 @@ Every route from `frontend/` exists, with the same URLs:
 - the live counter numbers, stats, rating and customer count
 - the testimonials, with stock photos
 - the "as featured in" marquee
-- the "trusted by" logo strip in the footer (third-party trademarks)
 - the Agency and DIY columns of the comparison table
 
-None of it is real ReDoWebs data. Product facts on the page (pricing, tiers, what a purchase includes) come from the API or describe how the app actually works.
+None of it is real ReDoWebs data. (The footer's "trusted by" logo strip is no longer here: admins manage it at `/admin/trusted-companies`.) Product facts on the page (pricing, tiers, what a purchase includes) come from the API or describe how the app actually works.
 
 ## Differences from the blueprint
 

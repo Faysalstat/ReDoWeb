@@ -1,7 +1,7 @@
-import { Component, computed, inject, signal } from '@angular/core';
+import { Component, HostListener, computed, inject, signal } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { NavigationEnd, Router, RouterLink, RouterLinkActive } from '@angular/router';
-import { ArrowRight, Coins, LucideAngularModule, Menu, Shield, X } from 'lucide-angular';
+import { ArrowRight, ChevronDown, Coins, LayoutDashboard, LogOut, LucideAngularModule, Menu, Shield, X } from 'lucide-angular';
 import { filter, map } from 'rxjs';
 
 import { AuthService } from '../core/auth.service';
@@ -56,12 +56,48 @@ import { UiButton } from '../shared/ui/button.directive';
                   <lucide-icon [img]="icons.Coins" class="w-3.5 h-3.5" /> {{ b }} credit{{ b === 1 ? '' : 's' }}
                 </a>
               }
-              @if (auth.currentUser()?.is_admin) {
-                <a uiButton variant="ghost" size="sm" routerLink="/admin" class="gap-1 text-foreground hover:bg-muted hover:text-foreground">
-                  <lucide-icon [img]="icons.Shield" class="w-3.5 h-3.5" /> Admin
-                </a>
-              }
-              <a uiButton size="sm" routerLink="/history" class="hover:bg-primary/85 text-white">Dashboard</a>
+              <div class="relative" data-profile-menu>
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1.5 rounded-full border border-border/60 bg-muted/40 pl-1 pr-2 py-1 text-foreground hover:bg-muted transition-colors"
+                  (click)="profileOpen.set(!profileOpen())"
+                  [attr.aria-expanded]="profileOpen()"
+                  aria-haspopup="menu"
+                  aria-label="Profile menu"
+                >
+                  <span class="flex h-7 w-7 items-center justify-center rounded-full bg-primary text-xs font-semibold text-white uppercase">
+                    {{ initial() }}
+                  </span>
+                  <lucide-icon [img]="icons.ChevronDown" class="w-3.5 h-3.5 transition-transform" [class.rotate-180]="profileOpen()" />
+                </button>
+                @if (profileOpen()) {
+                  <div
+                    role="menu"
+                    class="absolute right-0 mt-2 w-60 overflow-hidden rounded-lg border border-border bg-background shadow-xl"
+                    (click)="profileOpen.set(false)"
+                  >
+                    <div class="px-3 py-2.5 border-b border-border/60">
+                      <p class="text-xs text-muted-foreground">Signed in as</p>
+                      <p class="text-sm text-foreground truncate" [title]="auth.currentUser()?.email ?? ''">{{ auth.currentUser()?.email }}</p>
+                    </div>
+                    <div class="py-1">
+                      <a role="menuitem" routerLink="/history" class="flex items-center gap-2 px-3 py-2 text-sm text-foreground hover:bg-muted">
+                        <lucide-icon [img]="icons.LayoutDashboard" class="w-4 h-4" /> Dashboard
+                      </a>
+                      @if (auth.currentUser()?.is_admin) {
+                        <a role="menuitem" routerLink="/admin" class="flex items-center gap-2 px-3 py-2 text-sm text-foreground hover:bg-muted">
+                          <lucide-icon [img]="icons.Shield" class="w-4 h-4" /> Admin
+                        </a>
+                      }
+                    </div>
+                    <div class="py-1 border-t border-border/60">
+                      <button role="menuitem" type="button" (click)="logout()" class="flex w-full items-center gap-2 px-3 py-2 text-sm text-red-400 hover:bg-red-500/10">
+                        <lucide-icon [img]="icons.LogOut" class="w-4 h-4" /> Log out
+                      </button>
+                    </div>
+                  </div>
+                }
+              </div>
             } @else {
               <a uiButton variant="ghost" size="sm" routerLink="/login" class="text-foreground hover:text-foreground hover:bg-muted">Sign In</a>
               <a uiButton size="sm" routerLink="/login" class="bg-primary hover:bg-primary/90 text-white">Get Started</a>
@@ -105,6 +141,9 @@ import { UiButton } from '../shared/ui/button.directive';
                 <a routerLink="/admin" class="block text-sm text-muted-foreground hover:text-foreground">Admin</a>
               }
               <a uiButton size="sm" routerLink="/history" class="w-full bg-primary text-white">Dashboard</a>
+              <button type="button" (click)="logout()" class="flex w-full items-center justify-center gap-2 text-sm text-red-400 hover:text-red-300 py-1">
+                <lucide-icon [img]="icons.LogOut" class="w-4 h-4" /> Log out
+              </button>
             } @else {
               <div class="flex gap-2">
                 <a uiButton variant="outline" size="sm" routerLink="/login" class="flex-1">Sign In</a>
@@ -118,12 +157,34 @@ import { UiButton } from '../shared/ui/button.directive';
   `,
 })
 export class NavbarComponent {
-  protected readonly icons = { ArrowRight, Coins, Menu, Shield, X };
+  protected readonly icons = { ArrowRight, ChevronDown, Coins, LayoutDashboard, LogOut, Menu, Shield, X };
   protected readonly auth = inject(AuthService);
   protected readonly wallet = inject(WalletService);
   protected readonly open = signal(false);
+  protected readonly profileOpen = signal(false);
+  protected readonly initial = computed(() => this.auth.currentUser()?.email?.charAt(0) || '?');
 
   private readonly router = inject(Router);
+
+  /** Close the profile dropdown on any click outside it. */
+  @HostListener('document:click', ['$event'])
+  protected onDocumentClick(event: MouseEvent): void {
+    if (!this.profileOpen()) return;
+    const target = event.target as HTMLElement | null;
+    if (!target?.closest('[data-profile-menu]')) this.profileOpen.set(false);
+  }
+
+  @HostListener('document:keydown.escape')
+  protected onEscape(): void {
+    this.profileOpen.set(false);
+  }
+
+  protected logout(): void {
+    this.profileOpen.set(false);
+    this.open.set(false);
+    this.auth.logout();
+    this.router.navigate(['/']);
+  }
   private readonly url = toSignal(
     this.router.events.pipe(
       filter((e) => e instanceof NavigationEnd),

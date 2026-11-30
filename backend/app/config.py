@@ -29,6 +29,10 @@ class Settings(BaseSettings):
     brand_asset_max_bytes: int = 5 * 1024 * 1024
     brand_logo_max_side_px: int = 1024
     brand_hero_max_side_px: int = 2560
+    # "Trusted by" footer logos uploaded by admins (trusted_company_service).
+    # Same re-encoding as brand assets; shown at ~56px tall, so 512 is plenty.
+    trusted_logo_max_bytes: int = 2 * 1024 * 1024
+    trusted_logo_max_side_px: int = 512
     crawler_user_agent: str = "ReDoWebsBot/0.1 (+https://redowebs.example/bot)"
     request_timeout_seconds: float = 15.0
 

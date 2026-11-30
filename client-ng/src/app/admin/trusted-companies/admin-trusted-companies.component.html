@@ -1,0 +1,87 @@
+<div>
+  <h2 class="display" style="font-size: 20px">Trusted companies</h2>
+  <p class="sub">
+    The logos in the “Trusted by leading companies” strip in the site footer, shown in the order below (lowest first).
+    The strip is hidden while the list is empty. Logos must be PNG, JPG or WEBP, up to 2 MB; a transparent PNG looks
+    best on the dark footer. Only show companies you’re entitled to name.
+  </p>
+
+  @if (errorMessage()) {
+    <p style="color: var(--color-danger); margin-top: var(--space-4)">{{ errorMessage() }}</p>
+  }
+  @if (savedMessage()) {
+    <p style="color: var(--color-accent); margin-top: var(--space-4)">{{ savedMessage() }}</p>
+  }
+
+  @if (loading() && companies().length === 0) {
+    <div class="row" style="justify-content: center; padding: calc(2 * var(--leading)) 0">
+      <app-spinner size="lg" />
+    </div>
+  } @else {
+    @if (companies().length === 0) {
+      <p class="sub" style="margin-top: var(--space-4)">No companies yet — add one below.</p>
+    }
+    <div class="rows" style="margin-top: var(--space-4)">
+      @for (company of companies(); track company.id) {
+        @if (draft(company.id); as d) {
+          <div class="rows__item">
+            <div class="row row--between" style="flex-wrap: wrap; gap: var(--space-3); align-items: flex-end">
+              <div class="row" style="gap: var(--space-3); flex-wrap: wrap; align-items: flex-end">
+                <div class="logo-box">
+                  <img [src]="d.previewUrl ?? logoSrc(company)" [alt]="company.name + ' logo'" />
+                </div>
+                <div class="field">
+                  <label [attr.for]="'name-' + company.id">Name</label>
+                  <input class="input" [id]="'name-' + company.id" style="width: 200px" maxlength="80"
+                    [ngModel]="d.name" (ngModelChange)="updateDraft(company.id, 'name', $event)" />
+                </div>
+                <div class="field">
+                  <label [attr.for]="'sort-' + company.id">Order</label>
+                  <input class="input" type="number" step="1" [id]="'sort-' + company.id" style="width: 80px"
+                    [ngModel]="d.sortOrder" (ngModelChange)="updateDraft(company.id, 'sortOrder', $event)" />
+                </div>
+                <div class="field">
+                  <label [attr.for]="'logo-' + company.id">Replace logo</label>
+                  <input type="file" [id]="'logo-' + company.id" accept="image/png,image/jpeg,image/webp"
+                    (change)="pickLogo(company.id, $event)" />
+                </div>
+              </div>
+              <div class="row" style="gap: var(--space-2); align-items: center">
+                <button type="button" appButton variant="secondary" [disabled]="busyId() === company.id" (click)="save(company)">Save</button>
+                <button type="button" appButton variant="ghost" [disabled]="busyId() === company.id" (click)="remove(company)">Delete</button>
+              </div>
+            </div>
+            <p class="sub" style="margin: var(--space-2) 0 0; font-size: 13px">
+              @if (d.logo) { New logo selected — click Save to apply. }
+              @if (company.updated_at) { Last edited {{ company.updated_at | date: 'medium' }} }
+            </p>
+          </div>
+        }
+      }
+    </div>
+  }
+
+  <h2 class="display" style="font-size: 20px; margin-top: calc(1.5 * var(--leading))">Add a company</h2>
+  <form #addForm class="row" style="gap: var(--space-3); flex-wrap: wrap; align-items: flex-end; margin-top: var(--space-3)"
+    (ngSubmit)="create(addForm)">
+    @if (newCompany.previewUrl) {
+      <div class="logo-box"><img [src]="newCompany.previewUrl" alt="New logo preview" /></div>
+    }
+    <div class="field">
+      <label for="new-name">Name</label>
+      <input class="input" id="new-name" name="name" style="width: 200px" maxlength="80" placeholder="e.g. Acme Inc."
+        [(ngModel)]="newCompany.name" />
+    </div>
+    <div class="field">
+      <label for="new-sort">Order</label>
+      <input class="input" id="new-sort" name="sort" type="number" step="1" style="width: 80px" [(ngModel)]="newCompany.sortOrder" />
+    </div>
+    <div class="field">
+      <label for="new-logo">Logo</label>
+      <input type="file" id="new-logo" name="logo" accept="image/png,image/jpeg,image/webp" (change)="pickNewLogo($event)" />
+    </div>
+    <button type="submit" appButton variant="primary" [disabled]="busyId() === 'new'">
+      {{ busyId() === 'new' ? 'Adding…' : 'Add company' }}
+    </button>
+  </form>
+</div>

@@ -22,6 +22,7 @@ from .routers import (
     generation,
     preview,
     projects,
+    site_content,
     tiers,
 )
 
@@ -53,6 +54,7 @@ app.include_router(auth.router)
 app.include_router(credits.router)
 app.include_router(billing.router)
 app.include_router(tiers.router)
+app.include_router(site_content.router)
 app.include_router(crawl.router)
 app.include_router(blueprint.router)
 app.include_router(generation.router)

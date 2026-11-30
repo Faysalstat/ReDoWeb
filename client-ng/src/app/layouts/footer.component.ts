@@ -1,11 +1,13 @@
-import { Component } from '@angular/core';
+import { Component, OnInit, inject, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
 
+import { API_BASE_URL } from '../core/api-config';
+import { RedoWebsApiService } from '../core/redowebs-api.service';
 import { BrandMarkComponent } from '../shared/components/brand-mark.component';
-import { TRUSTED_LOGOS } from '../pages/home/home-content';
 
-/** Blueprint §6.4 footer: "trusted by" strip (placeholder content, see
- * home-content.ts), then link columns that only point at real pages. */
+/** Blueprint §6.4 footer: "trusted by" strip (admin-managed at
+ * /admin/trusted-companies, hidden while there are none), then link columns
+ * that only point at real pages. */
 @Component({
   selector: 'app-footer',
   standalone: true,
@@ -13,18 +15,20 @@ import { TRUSTED_LOGOS } from '../pages/home/home-content';
   host: { class: 'block' },
   template: `
     <footer class="border-t border-border/50 bg-background">
-      <div class="py-12">
-        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <p class="text-center text-xs font-bold text-muted-foreground mb-8 tracking-widest">TRUSTED BY LEADING COMPANIES</p>
-          <div class="flex flex-wrap items-center justify-center gap-8 sm:gap-12 md:gap-16 lg:gap-20">
-            @for (logo of trustedLogos; track logo.alt) {
-              <div class="h-14 flex items-center">
-                <img [src]="logo.src" [alt]="logo.alt" class="h-full object-contain opacity-75 hover:opacity-100 transition-opacity" />
-              </div>
-            }
+      @if (trustedLogos().length > 0) {
+        <div class="py-12">
+          <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <p class="text-center text-xs font-bold text-muted-foreground mb-8 tracking-widest">TRUSTED BY LEADING COMPANIES</p>
+            <div class="flex flex-wrap items-center justify-center gap-8 sm:gap-12 md:gap-16 lg:gap-20">
+              @for (logo of trustedLogos(); track logo.id) {
+                <div class="h-14 flex items-center">
+                  <img [src]="logo.src" [alt]="logo.alt" loading="lazy" class="h-full object-contain opacity-75 hover:opacity-100 transition-opacity" />
+                </div>
+              }
+            </div>
           </div>
         </div>
-      </div>
+      }
 
       <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
         <div class="grid grid-cols-2 md:grid-cols-4 gap-8">
@@ -61,8 +65,21 @@ import { TRUSTED_LOGOS } from '../pages/home/home-content';
     </footer>
   `,
 })
-export class FooterComponent {
-  protected readonly trustedLogos = TRUSTED_LOGOS;
+export class FooterComponent implements OnInit {
+  private readonly api = inject(RedoWebsApiService);
+  protected readonly trustedLogos = signal<{ id: string; alt: string; src: string }[]>([]);
+
+  ngOnInit(): void {
+    // Best-effort: if the request fails the strip just stays hidden.
+    this.api.getTrustedCompanies().subscribe({
+      next: (res) =>
+        this.trustedLogos.set(
+          res.items.map((c) => ({ id: c.id, alt: c.name, src: `${API_BASE_URL}${c.logo_url}` }))
+        ),
+      error: () => this.trustedLogos.set([]),
+    });
+  }
+
   protected readonly columns: { title: string; links: { label: string; path: string; fragment?: string }[] }[] = [
     {
       title: 'Product',

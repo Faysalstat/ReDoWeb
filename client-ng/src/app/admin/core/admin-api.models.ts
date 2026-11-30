@@ -548,3 +548,19 @@ export interface AdminTierUpdateRequest {
   sort_order: number;
   download_credit_cost: number;
 }
+
+// -- Trusted companies (footer "Trusted by" strip) ---------------------------
+
+export interface AdminTrustedCompanyRow {
+  id: string;
+  name: string;
+  /** Path on the API origin; prefix with API_BASE_URL to display. */
+  logo_url: string;
+  sort_order: number;
+  updated_at: string | null;
+  updated_by_admin_id: string | null;
+}
+
+export interface AdminTrustedCompanyListResponse {
+  items: AdminTrustedCompanyRow[];
+}

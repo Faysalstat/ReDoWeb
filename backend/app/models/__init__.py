@@ -12,6 +12,7 @@ from .project_draft import ProjectDraft
 from .prompt_template import PromptTemplate
 from .purchase import Purchase
 from .tier import Tier
+from .trusted_company import TrustedCompany
 from .token_usage import TokenUsageLog
 from .user import AuthIdentity, User
 from .wallet import CreditTransaction, CreditWallet
@@ -41,4 +42,5 @@ __all__ = [
     "ProjectDraft",
     "ImageBatch",
     "BrandImageSelection",
+    "TrustedCompany",
 ]

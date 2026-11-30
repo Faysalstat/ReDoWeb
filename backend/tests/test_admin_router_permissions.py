@@ -66,6 +66,10 @@ ADMIN_ROUTES = [
     ("GET", "/api/v1/admin/tiers"),
     ("PUT", "/api/v1/admin/tiers/pro"),
     ("PATCH", "/api/v1/admin/tiers/pro/active"),
+    ("GET", "/api/v1/admin/trusted-companies"),
+    ("POST", "/api/v1/admin/trusted-companies"),
+    ("PUT", "/api/v1/admin/trusted-companies/11111111-1111-1111-1111-111111111111"),
+    ("DELETE", "/api/v1/admin/trusted-companies/11111111-1111-1111-1111-111111111111"),
 ]
 
 

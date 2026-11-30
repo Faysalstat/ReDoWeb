@@ -67,6 +67,13 @@ export const ADMIN_ROUTES: Routes = [
       // Credit packs now live on Tiers & pricing.
       { path: 'credit-packs', redirectTo: 'tiers-pricing' },
       {
+        path: 'trusted-companies',
+        loadComponent: () =>
+          import('./trusted-companies/admin-trusted-companies.component').then(
+            (m) => m.AdminTrustedCompaniesComponent
+          ),
+      },
+      {
         path: 'cost-gate',
         loadComponent: () =>
           import('./cost-gate/admin-cost-gate.component').then((m) => m.AdminCostGateComponent),

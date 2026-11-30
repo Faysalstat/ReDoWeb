@@ -13,6 +13,8 @@ import {
   AdminTierListResponse,
   AdminTierRow,
   AdminTierUpdateRequest,
+  AdminTrustedCompanyListResponse,
+  AdminTrustedCompanyRow,
   AdminCostByProjectResponse,
   AdminCostByUserResponse,
   AdminCostSettingResponse,
@@ -321,5 +323,32 @@ export class AdminApiService {
 
   setTierActive(key: string, isActive: boolean): Observable<AdminTierRow> {
     return this.http.patch<AdminTierRow>(`${ADMIN_BASE}/tiers/${key}/active`, { is_active: isActive });
+  }
+
+  // -- Trusted companies ------------------------------------------------------
+
+  listTrustedCompanies(): Observable<AdminTrustedCompanyListResponse> {
+    return this.http.get<AdminTrustedCompanyListResponse>(`${ADMIN_BASE}/trusted-companies`);
+  }
+
+  createTrustedCompany(name: string, sortOrder: number, logo: File): Observable<AdminTrustedCompanyRow> {
+    const form = new FormData();
+    form.append('name', name);
+    form.append('sort_order', String(sortOrder));
+    form.append('logo', logo);
+    return this.http.post<AdminTrustedCompanyRow>(`${ADMIN_BASE}/trusted-companies`, form);
+  }
+
+  /** `logo` is optional: without it the current logo is kept. */
+  updateTrustedCompany(id: string, name: string, sortOrder: number, logo: File | null): Observable<AdminTrustedCompanyRow> {
+    const form = new FormData();
+    form.append('name', name);
+    form.append('sort_order', String(sortOrder));
+    if (logo) form.append('logo', logo);
+    return this.http.put<AdminTrustedCompanyRow>(`${ADMIN_BASE}/trusted-companies/${id}`, form);
+  }
+
+  deleteTrustedCompany(id: string): Observable<void> {
+    return this.http.delete<void>(`${ADMIN_BASE}/trusted-companies/${id}`);
   }
 }

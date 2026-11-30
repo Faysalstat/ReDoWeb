@@ -13,6 +13,7 @@ from . import (
     projects,
     prompt_templates,
     tiers,
+    trusted_companies,
     users,
 )
 
@@ -29,3 +30,4 @@ router.include_router(cost_gate_config.router)
 router.include_router(credit_packs.router)
 router.include_router(payments.router)
 router.include_router(tiers.router)
+router.include_router(trusted_companies.router)

@@ -25,6 +25,7 @@ import {
   ProjectStatusResponse,
   ProjectSubmitResponse,
   PublicTierListResponse,
+  PublicTrustedCompanyListResponse,
   PurchaseHistoryResponse,
   PurchaseResponse,
   TierRetryResponse,
@@ -162,6 +163,11 @@ export class RedoWebsApiService {
   /** Public -- enabled tiers with their download credit cost. */
   getTiers(): Observable<PublicTierListResponse> {
     return this.http.get<PublicTierListResponse>(`${API_BASE_URL}/api/v1/tiers`);
+  }
+
+  /** Public -- the footer's "Trusted by leading companies" logos, in order. */
+  getTrustedCompanies(): Observable<PublicTrustedCompanyListResponse> {
+    return this.http.get<PublicTrustedCompanyListResponse>(`${API_BASE_URL}/api/v1/trusted-companies`);
   }
 
   /** Public -- PayPal client id/env for loading the JS SDK. */

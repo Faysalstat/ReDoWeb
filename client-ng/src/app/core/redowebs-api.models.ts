@@ -478,3 +478,15 @@ export interface BrandImageRunStartResponse {
   run_number: number;
   quoted_credits: number;
 }
+
+/** Public -- one logo in the footer's "Trusted by leading companies" strip
+ * (admin-managed). logo_url is a path on the API origin. */
+export interface PublicTrustedCompany {
+  id: string;
+  name: string;
+  logo_url: string;
+}
+
+export interface PublicTrustedCompanyListResponse {
+  items: PublicTrustedCompany[];
+}

@@ -30,8 +30,8 @@ import { Faq } from '../../shared/components/faq-accordion.component';
 // PLACEHOLDER — replace before launch.
 // Everything in this block is the blueprint's illustrative social proof,
 // not real ReDoWebs data: counters, ratings, customer counts, testimonials,
-// the "as featured in" marquee and the "trusted by" logo strip (third-party
-// trademarks — check you're entitled to show them). Kept on purpose so the
+// and the "as featured in" marquee (third-party trademarks — check you're
+// entitled to show them). Kept on purpose so the
 // page looks complete while real numbers and quotes are gathered.
 // ════════════════════════════════════════════════════════════════════════
 
@@ -74,14 +74,7 @@ export const TESTIMONIALS: { name: string; role: string; quote: string; avatar: 
   { name: 'Priya S.', role: 'Health & Wellness Coach', quote: 'Professional, fast, and the designs actually convert. My coaching bookings went through the roof.', avatar: '/assets/images/testimonials/priya-s.jpg' },
 ];
 
-export const TRUSTED_LOGOS: { alt: string; src: string }[] = [
-  { alt: 'Google', src: '/assets/logos/trusted/google.png' },
-  { alt: 'Amazon', src: '/assets/logos/trusted/amazon.svg' },
-  { alt: 'Microsoft', src: '/assets/logos/trusted/microsoft.svg' },
-  { alt: 'Figma', src: '/assets/logos/trusted/figma.svg' },
-  { alt: 'Adobe', src: '/assets/logos/trusted/adobe.ico' },
-  { alt: 'Slack', src: '/assets/logos/trusted/slack.ico' },
-];
+// The "trusted by" footer strip is admin-managed (Admin -> Trusted companies).
 
 /** Agency / DIY columns are the blueprint's illustrative figures. */
 export const COMPARISON: { feature: string; us: string | boolean | null; agency: string | boolean | null; diy: string | boolean | null }[] = [
