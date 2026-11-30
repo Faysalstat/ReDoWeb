@@ -32,6 +32,8 @@ VISION_MODEL_KEY = "vision_model"
 # Phase 2 image agent: same ai_model_settings table, two more keys.
 IMAGE_MODEL_KEY = "image_model"
 IMAGE_QC_MODEL_KEY = "image_qc_model"
+# Phase 2 R4 (FR-P2-61/67): text model that writes SVG logos.
+LOGO_MODEL_KEY = "logo_model"
 
 
 def _with_session(db: Session | None, fn):
@@ -83,6 +85,18 @@ def get_image_qc_model(db: Session | None = None) -> str:
     return get_vision_model(db)
 
 
+def get_logo_override(db: Session | None = None) -> str | None:
+    """The admin's logo_model override, or None when there is none."""
+    return _get_override(LOGO_MODEL_KEY, db) or None
+
+
+def get_logo_model(tier_key: str, db: Session | None = None) -> str:
+    """Text model for the SVG logo engine (FR-P2-67): the admin override
+    if set, else the given (purchased) tier's generation model. There is
+    no separate default model id."""
+    return get_logo_override(db) or get_generation_model(tier_key, db)
+
+
 def set_vision_model(model_name: str, admin_id: uuid.UUID, db: Session | None = None) -> AIModelSetting:
     """Admin write path -- upserts the ai_model_settings row keyed
     VISION_MODEL_KEY. Unlike the read helpers above, a self-opened session
@@ -107,6 +121,18 @@ def set_image_qc_model(
         _clear_setting(IMAGE_QC_MODEL_KEY, db)
         return None
     return _set_setting(IMAGE_QC_MODEL_KEY, model_name.strip(), admin_id, db)
+
+
+def set_logo_model(
+    model_name: str | None, admin_id: uuid.UUID, db: Session | None = None
+) -> AIModelSetting | None:
+    """Admin write path for LOGO_MODEL_KEY. None or a blank string clears
+    the override, so get_logo_model falls back to the tier's generation
+    model. Returns the row, or None once cleared."""
+    if model_name is None or not model_name.strip():
+        _clear_setting(LOGO_MODEL_KEY, db)
+        return None
+    return _set_setting(LOGO_MODEL_KEY, model_name.strip(), admin_id, db)
 
 
 def _set_setting(key: str, model_name: str, admin_id: uuid.UUID, db: Session | None) -> AIModelSetting:

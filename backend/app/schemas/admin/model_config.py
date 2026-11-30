@@ -69,3 +69,19 @@ class AdminImageQcModelUpdateRequest(BaseModel):
             value = value.strip()
             return value or None
         return value
+
+
+class AdminLogoModelResponse(BaseModel):
+    """`logo_model` (FR-P2-67): the stored override (null = none) and, per
+    tier, the model a logo run for that tier would use (the override, or
+    that tier's generation model)."""
+
+    model_name: str | None = None
+    effective_model_by_tier: dict[str, str]
+    updated_at: datetime | None = None
+    updated_by_admin_id: str | None = None
+
+
+class AdminLogoModelUpdateRequest(AdminImageQcModelUpdateRequest):
+    """Same rules as image_qc_model: stripped, at most 128 chars, and null
+    or "" clears the override (-> the tier's generation model)."""

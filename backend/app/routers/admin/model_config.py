@@ -10,6 +10,8 @@ from ...schemas.admin.model_config import (
     AdminTierModelUpdateRequest,
     AdminImageModelUpdateRequest,
     AdminImageQcModelUpdateRequest,
+    AdminLogoModelResponse,
+    AdminLogoModelUpdateRequest,
     AdminModelSettingResponse,
     AdminVisionModelResponse,
     AdminVisionModelUpdateRequest,
@@ -139,3 +141,35 @@ def update_image_qc_model(
     return _setting_response(
         model_config_service.IMAGE_QC_MODEL_KEY, model_config_service.get_image_qc_model(db), db
     )
+
+
+# --- Phase 2 R4 logo model (T10.1, FR-P2-67) ---------------------------------
+# No tier in the URL, so the response lists the effective model per tier.
+
+
+def _logo_model_response(db: Session) -> AdminLogoModelResponse:
+    row = db.get(AIModelSetting, model_config_service.LOGO_MODEL_KEY)
+    return AdminLogoModelResponse(
+        model_name=row.model_name if row is not None else None,
+        effective_model_by_tier={
+            tier.key: model_config_service.get_logo_model(tier.key, db) for tier in tier_service.get_all_tiers(db)
+        },
+        updated_at=row.updated_at if row is not None else None,
+        updated_by_admin_id=str(row.updated_by_admin_id) if row is not None and row.updated_by_admin_id else None,
+    )
+
+
+@router.get("/model-config/logo-model", response_model=AdminLogoModelResponse)
+def get_logo_model(db: Session = Depends(get_db)) -> AdminLogoModelResponse:
+    return _logo_model_response(db)
+
+
+@router.put("/model-config/logo-model", response_model=AdminLogoModelResponse)
+def update_logo_model(
+    body: AdminLogoModelUpdateRequest,
+    db: Session = Depends(get_db),
+    current_admin: User = Depends(require_admin),
+) -> AdminLogoModelResponse:
+    model_config_service.set_logo_model(body.model_name, current_admin.id, db)
+    db.commit()
+    return _logo_model_response(db)

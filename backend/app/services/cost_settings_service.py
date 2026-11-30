@@ -159,6 +159,39 @@ def get_image_cost_estimate_usd(db: Session | None = None) -> float:
     return max(0.0, float(_get_value(IMAGE_COST_ESTIMATE_USD_KEY, get_settings().image_cost_estimate_usd_default, db)))
 
 
+# Phase 2 R3/R4 (T10.1). cost_settings.value is a float, so the bool is
+# stored as 0/1 and the engine as a code: 0 = "svg", 1 = "image".
+HERO_GENERATION_ENABLED_KEY = "hero_generation_enabled"
+LOGO_ENGINE_KEY = "logo_engine"
+LOGO_ENGINE_SVG = "svg"
+LOGO_ENGINE_IMAGE = "image"
+LOGO_ENGINES = (LOGO_ENGINE_SVG, LOGO_ENGINE_IMAGE)
+_LOGO_ENGINE_CODES = {LOGO_ENGINE_SVG: 0.0, LOGO_ENGINE_IMAGE: 1.0}
+
+
+def get_hero_generation_enabled(db: Session | None = None) -> bool:
+    """Whether image runs make hero images (FR-P2-59). Off by default.
+    Stored as 0/1; any value >= 0.5 counts as on."""
+    return _get_value(HERO_GENERATION_ENABLED_KEY, get_settings().hero_generation_enabled_default, db) >= 0.5
+
+
+def get_logo_engine(db: Session | None = None) -> str:
+    """"svg" or "image" (FR-P2-60). A stored code >= 0.5 means "image";
+    a bad config default falls back to "svg"."""
+    default = get_settings().logo_engine_default
+    if default not in _LOGO_ENGINE_CODES:
+        default = LOGO_ENGINE_SVG
+
+    def _query(session: Session) -> float | None:
+        row = session.get(CostSetting, LOGO_ENGINE_KEY)
+        return row.value if row is not None else None
+
+    stored = _with_session(db, _query)
+    if stored is None:
+        return default
+    return LOGO_ENGINE_IMAGE if stored >= 0.5 else LOGO_ENGINE_SVG
+
+
 # Admin write path for the Phase 2 settings (T8.2). The admin router
 # validates types and ranges before calling this; this only refuses keys
 # that are not Phase 2 settings and stores bools as 0/1.
@@ -171,13 +204,19 @@ PHASE2_SETTING_KEYS = (
     DRAFT_EXPIRY_DAYS_KEY,
     ALLOW_PEOPLE_IN_IMAGES_KEY,
     IMAGE_COST_ESTIMATE_USD_KEY,
+    HERO_GENERATION_ENABLED_KEY,
+    LOGO_ENGINE_KEY,
 )
 
 
 def set_phase2_setting(
-    key: str, value: int | float | bool, admin_id: uuid.UUID, db: Session | None = None
+    key: str, value: int | float | bool | str, admin_id: uuid.UUID, db: Session | None = None
 ) -> CostSetting:
     if key not in PHASE2_SETTING_KEYS:
         raise ValueError(f"unknown Phase 2 setting: {key}")
+    if key == LOGO_ENGINE_KEY:
+        if not isinstance(value, str) or value not in _LOGO_ENGINE_CODES:
+            raise ValueError(f"unknown logo engine: {value!r}")
+        return _set_value(key, _LOGO_ENGINE_CODES[value], admin_id, db)
     stored = (1.0 if value else 0.0) if isinstance(value, bool) else float(value)
     return _set_value(key, stored, admin_id, db)

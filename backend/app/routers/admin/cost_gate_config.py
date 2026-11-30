@@ -14,6 +14,7 @@ from ...schemas.admin.cost_gate_config import (
     AdminCostSettingResponse,
     AdminCostSettingUpdateRequest,
     AdminIntSettingResponse,
+    AdminLogoEngineSettingResponse,
     AdminPhase2SettingsResponse,
     AdminPhase2SettingsUpdateRequest,
 )
@@ -102,7 +103,13 @@ _PHASE2_GETTERS = {
     cost_settings_service.DRAFT_EXPIRY_DAYS_KEY: cost_settings_service.get_draft_expiry_days,
     cost_settings_service.ALLOW_PEOPLE_IN_IMAGES_KEY: cost_settings_service.get_allow_people_in_images,
     cost_settings_service.IMAGE_COST_ESTIMATE_USD_KEY: cost_settings_service.get_image_cost_estimate_usd,
+    cost_settings_service.HERO_GENERATION_ENABLED_KEY: cost_settings_service.get_hero_generation_enabled,
+    cost_settings_service.LOGO_ENGINE_KEY: cost_settings_service.get_logo_engine,
 }
+_PHASE2_BOOL_KEYS = (
+    cost_settings_service.ALLOW_PEOPLE_IN_IMAGES_KEY,
+    cost_settings_service.HERO_GENERATION_ENABLED_KEY,
+)
 
 
 def _phase2_response(db: Session) -> AdminPhase2SettingsResponse:
@@ -115,8 +122,10 @@ def _phase2_response(db: Session) -> AdminPhase2SettingsResponse:
             "updated_at": row.updated_at if row is not None else None,
             "updated_by_admin_id": str(row.updated_by_admin_id) if row is not None and row.updated_by_admin_id else None,
         }
-        if key == cost_settings_service.ALLOW_PEOPLE_IN_IMAGES_KEY:
+        if key in _PHASE2_BOOL_KEYS:
             fields[key] = AdminBoolSettingResponse(**common)
+        elif key == cost_settings_service.LOGO_ENGINE_KEY:
+            fields[key] = AdminLogoEngineSettingResponse(**common)
         elif key == cost_settings_service.IMAGE_COST_ESTIMATE_USD_KEY:
             fields[key] = AdminCostSettingResponse(**common)
         else:

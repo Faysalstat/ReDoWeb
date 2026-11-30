@@ -38,6 +38,8 @@ ADMIN_ROUTES = [
     ("PUT", "/api/v1/admin/model-config/image-model"),
     ("GET", "/api/v1/admin/model-config/image-qc-model"),
     ("PUT", "/api/v1/admin/model-config/image-qc-model"),
+    ("GET", "/api/v1/admin/model-config/logo-model"),
+    ("PUT", "/api/v1/admin/model-config/logo-model"),
     ("GET", "/api/v1/admin/prompt-templates"),
     ("PATCH", "/api/v1/admin/prompt-templates/business_x_prompt.txt"),
     ("DELETE", "/api/v1/admin/prompt-templates/business_x_prompt.txt"),

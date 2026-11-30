@@ -32,6 +32,9 @@ ALL_KEYS = {
     "draft_expiry_days",
     "allow_people_in_images",
     "image_cost_estimate_usd",
+    # T10.1, additive.
+    "hero_generation_enabled",
+    "logo_engine",
 }
 SETTING_KEYS = {"value", "is_default", "updated_at", "updated_by_admin_id"}
 

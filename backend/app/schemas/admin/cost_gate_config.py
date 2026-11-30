@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
 
@@ -54,6 +55,16 @@ class AdminBoolSettingResponse(BaseModel):
     updated_by_admin_id: str | None = None
 
 
+LogoEngine = Literal["svg", "image"]
+
+
+class AdminLogoEngineSettingResponse(BaseModel):
+    value: LogoEngine
+    is_default: bool
+    updated_at: datetime | None = None
+    updated_by_admin_id: str | None = None
+
+
 class AdminPhase2SettingsResponse(BaseModel):
     image_regen_credits: AdminIntSettingResponse
     image_free_batches_per_day: AdminIntSettingResponse
@@ -63,6 +74,9 @@ class AdminPhase2SettingsResponse(BaseModel):
     draft_expiry_days: AdminIntSettingResponse
     allow_people_in_images: AdminBoolSettingResponse
     image_cost_estimate_usd: AdminCostSettingResponse
+    # T10.1 (FR-P2-59, FR-P2-60), additive.
+    hero_generation_enabled: AdminBoolSettingResponse
+    logo_engine: AdminLogoEngineSettingResponse
 
 
 def _int_field(key: str):
@@ -87,6 +101,9 @@ class AdminPhase2SettingsUpdateRequest(BaseModel):
     image_cost_estimate_usd: float = Field(
         default=None, ge=0.0, le=IMAGE_COST_ESTIMATE_USD_MAX, allow_inf_nan=False
     )
+    hero_generation_enabled: StrictBool = None
+    # Literal matches exact strings only ("SVG", 0 and null are rejected).
+    logo_engine: LogoEngine = None
 
     @field_validator("image_cost_estimate_usd", mode="before")
     @classmethod
