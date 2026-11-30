@@ -108,6 +108,20 @@
 - **FR-P2-65 — Licence.** The adapted skill code and text carry the MIT notice ("Copyright (c) 2026 kaankiziltug") in `backend/app/ai/logo_svg/LICENSE-logo-design-skill`. The skill's reference logo library is **not** included, because those logos are third-party trademarks and are not covered by MIT.
 - **FR-P2-66 — Dependencies.** `resvg-py`, `fontTools` and `defusedxml` are added to `requirements.txt`. All three have prebuilt wheels for Linux x86_64 (Railway's `python:3.12-slim`) and for Windows, so no system libraries or Dockerfile changes are needed. This was checked on 2026-11-30.
 
+- **FR-P2-67 — Plan review fixes (user decisions 2026-11-30):**
+  - **Name on the site.** Every candidate is kept in two versions, symbol only and symbol + name. The panel has a **Show name in logo** toggle.
+    - New sites: on by default (it replaces the text wordmark).
+    - Redesigns: on only when the original logo had no text name beside it in the header, otherwise off.
+    - Switching the toggle is a free re-apply.
+  - **Light or dark.** The default is **Auto**: code picks the light or dark variant from the header's CSS background where it can work it out. The panel offers Auto, Light and Dark.
+  - **Fonts.** A few OFL Google fonts (for example Inter, Poppins, Playfair Display, Montserrat), with their licence files, are bundled in `backend/assets/fonts/`. The heading font is matched by name, and Inter is the fallback. A real vector font is always present, because Pillow's bitmap default can't be turned into paths.
+  - **Logo model.** `logo_model` defaults to the purchased tier's generation model, so there is no new default id. Admins can override it, and tests use `openai/gpt-4o-mini`.
+  - **Both engines produce the lockup.** The `image` engine keeps the raster lockup (`render_logo_full`, Pillow). The `svg` engine builds a vector lockup with `fontTools`, plus a PNG.
+  - **Concepts follow the brief.** If the brief has a logo idea, the concepts are variations on it; an empty idea means free exploration. "Generate 3 more" passes the previous runs' concept summaries so it doesn't repeat them.
+  - **Usage label.** Logo calls are logged as `purpose="image_generation"` for both engines, told apart by model name. Admin cost lines and calibration don't change.
+  - **Redesign ZIP.** It gets a `brand/` folder only when an AI logo is applied. Without one, the ZIP is unchanged.
+  - **Audit.** The library-percentile checks are dropped, because they depend on the excluded logo library. The other skill checks are kept.
+  - **Speed.** The three builds and their revisions run in parallel, and every call is time-capped.
 ---
 
 ## R3 — Revision 2026-11-30: editable logo brief, exact brand name, logo only
