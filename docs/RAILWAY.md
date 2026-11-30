@@ -77,7 +77,8 @@ REDOWEBS_LOG_FORMAT=json
 REDOWEBS_TRUSTED_PROXY_HOPS=1
 ```
 - `REDOWEBS_TRUSTED_PROXY_HOPS=1` (added 2026-11-29, Phase 2 T9.1a): Railway's edge proxy is the app's TCP peer, so without this every user shares one rate-limit bucket (submit, draft uploads, auth, checkout) and `projects.submitted_ip` stores the proxy's address. With it, `rate_limit.client_ip` takes the client from `X-Forwarded-For`, **counting from the right** (the entry the edge appended). Anything a client writes into the header itself sits further left and is ignored, so spoofing it doesn't change the key. A missing or malformed header falls back to the peer. The default `0` ignores the header (local dev, the compose files). Use the number of proxies that each append an entry, so 1 on Railway, or 2 if you put another proxy such as Cloudflare in front of the domain. The optional `REDOWEBS_TRUSTED_PROXY_CIDRS` (comma-separated) also requires the peer to be inside those networks before the header is read. It's left empty on Railway because Railway doesn't publish its edge addresses. That is safe as long as the service has no TCP proxy enabled and nothing on the private network sends it HTTP, because then only the edge can reach the container port. If you enable either, set the CIDRs. No start-command change is needed. Don't use uvicorn's `--forwarded-allow-ips='*'` for this: when it trusts every peer it takes the **leftmost** entry, which the client controls.
-- Phase 2 rate limits (added 2026-11-29, T9.1), optional, defaults shown: `REDOWEBS_RATE_LIMIT_IMAGE_RUN=5/minute;30/day` (start a logo & hero run), `REDOWEBS_RATE_LIMIT_IMAGE_SELECT=60/minute` (switch image), `REDOWEBS_RATE_LIMIT_IMAGE_SERVE=240/minute` (candidate image GETs, project and draft), `REDOWEBS_RATE_LIMIT_DRAFT_SAVE=60/minute` (wizard `PATCH /drafts/{id}`). These are counted per signed-in user (verified bearer token), falling back to the client IP from `REDOWEBS_TRUSTED_PROXY_HOPS` above when there's no valid token. The older limits keep their IP key and values. Route table: [INSTALLATION.md](INSTALLATION.md) §2.2.
+- Phase 2 rate limits (added 2026-11-29, T9.1), optional, defaults shown: `REDOWEBS_RATE_LIMIT_IMAGE_RUN=5/minute;30/day` (start a logo & hero run), `REDOWEBS_RATE_LIMIT_IMAGE_SELECT=60/minute` (switch image), `REDOWEBS_RATE_LIMIT_IMAGE_SERVE=240/minute` (candidate image GETs, project and draft), `REDOWEBS_RATE_LIMIT_DRAFT_SAVE=60/minute` (wizard `PATCH /drafts/{id}`). These are counted per signed-in user (verified bearer token), falling back to the client IP from `REDOWEBS_TRUSTED_PROXY_HOPS` above when there's no valid token. The older limits keep their IP key and values. Route table: [INSTALLATION.md](INSTALLATION.md) §2.2. All rate-limit counts are kept in memory **per API process** (slowapi, no shared store), so they reset on every redeploy and would split if the API ever ran more than the one uvicorn process `start.sh` starts.
+- Phase 2 image settings are **not env vars on Railway**: the image model and QC model (Model config page) and the numeric image/wizard settings (regeneration price, QC score, section images, people in images, new-site generation credits, draft expiry; Cost gate page) are set in the admin panel. `config.py`'s values (see [INSTALLATION.md](INSTALLATION.md) §2.2) only apply until an admin saves one.
 - `REDOWEBS_LOG_FORMAT=json`: one JSON object per log line (`level`, `logger`, `message`, plus `traceback` on errors), so Railway's log view can filter by level (`@level:error`) and a traceback stays a single entry. Local dev keeps the default `text`. `REDOWEBS_LOG_LEVEL` (default `INFO`) is also available. Since 2026-10-06 each line also carries `trace_id`/`project_id`/`tier`/`user_id`/`event` fields (filter with `@trace_id:<id>`), and setting `REDOWEBS_AXIOM_TOKEN` additionally ships logs to a free 30-day Axiom archive — see [LOGGING.md](LOGGING.md).
 - The `postgresql+psycopg://` prefix is required — Railway's own `DATABASE_URL` uses `postgresql://`, which picks the wrong SQLAlchemy driver.
 - `REDOWEBS_MIN_FREE_DISK_GB`: the default (2.0) exceeds a Trial volume and would reject every submission. On Hobby (5 GB) raise to ~1.
@@ -160,6 +161,20 @@ python -m app.workers.storage_cleanup             # delete
 
 Requires migration `b2d6f8a4c1e7` (applied automatically by the pre-deploy
 `alembic upgrade head`).
+
+**Phase 2 folders on the same volume (2026-11-30).** All of these count
+toward the 5 GB:
+- `drafts/{id}/` (wizard uploads, outside `projects/`): deleted by the same
+  daily pass once a draft is past its expiry (admin "draft expiry days",
+  default 7; `storage.draft_cleanup` event). The `project_drafts` rows stay.
+- `projects/{id}/brand_candidates/{tier}/{run}/` (Generate logo & hero
+  candidates) and `projects/{id}/brand_swap/` (what a switch needs to put
+  the original back). They only exist on purchased tiers, so retention never
+  deletes them; an admin project delete removes them with the rest of the
+  folder. Neither folder is reachable through the preview route.
+
+The Phase 2 migrations `2851f1f6b786`, `f1eb28eeeedb` and `ce82fdaaeb00`
+run with the same pre-deploy `alembic upgrade head`; nothing extra to do.
 
 ## Code changes made for this deployment (2026-10-03)
 

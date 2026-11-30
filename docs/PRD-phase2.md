@@ -52,6 +52,7 @@
   - A refused, failed or empty run is free and doesn't use up the included run.
 - **FR-P2-49 — Switching.**
   - When a run finishes, the project page shows the logo candidates and hero candidates as thumbnails, plus **Original** (the crawled image, the upload, or the text logo).
+    - *(Note 2026-11-30, T9.3b.)* On a purchased **redesign** tier with no upload, Original is the old site's crawled logo/hero, because that is what the preview was built with. Seeing the old image there is expected, not a regression.
   - Clicking one applies it **instantly and for free** to that tier's preview, its `full/` and `seo/` copies, and its ZIP. Users can switch as often as they like.
   - The applied image always lives at one fixed filename per role (`images/brand-logo.*`, `images/brand-hero.*`):
     - the first switch points the page's references at that file;
@@ -258,6 +259,7 @@ See §6 (image quality), which is a functional requirement in full.
   - every image run per tier, with each candidate's quality-check result, the charge, and which candidate is applied;
   - section-image outcomes;
   - image costs as their own line in the per-job cost breakdown.
+  - *(As built, T8.4/T8.5/T3.14.)* The brief and image runs come from a separate admin route, `GET /api/v1/admin/projects/{id}/brand-images` (plus `GET /api/v1/admin/users/{id}/image-runs` on the user page), so `GET /projects/{id}` is unchanged. Image costs are **separate from generation cost**: image usage rows have no generation job, so they show per run (OpenRouter's reported cost) and never in a job's cost breakdown.
 
 ### 5.11 Copy and consent
 

@@ -88,6 +88,41 @@ one office NAT don't share a bucket. The older limits (`REDOWEBS_RATE_LIMIT_AUTH
 The limiter keeps its counts in process memory, so they reset on restart and
 are per API process.
 
+Client IP behind a reverse proxy (optional): `REDOWEBS_TRUSTED_PROXY_HOPS`
+(default `0` = ignore `X-Forwarded-For`, right for local dev; `1` on Railway)
+and `REDOWEBS_TRUSTED_PROXY_CIDRS` (default empty). See
+[RAILWAY.md](RAILWAY.md) step 3 for how they work.
+
+Phase 2 image and wizard settings (optional). Every one of these is a
+**cold-start default only**: once an admin saves the value in the admin panel
+(Model config page for the models, Cost gate page for the rest), the DB value
+wins and the env var is ignored.
+
+| Variable | Default | Notes |
+|---|---|---|
+| `REDOWEBS_IMAGE_MODEL` | `google/gemini-2.5-flash-image` | OpenRouter image model for Generate logo & hero |
+| `REDOWEBS_IMAGE_QC_MODEL` | *(empty)* | Empty = use the vision model for the image quality check |
+| `REDOWEBS_IMAGE_REGEN_CREDITS_DEFAULT` | `2` | Credits per extra image run (the first run per purchased tier is included) |
+| `REDOWEBS_IMAGE_QC_MIN_SCORE_DEFAULT` | `3` | Minimum QC score (1–5) for a candidate to pass |
+| `REDOWEBS_SECTION_IMAGE_COUNT_DEFAULT` | `3` | Section images per run for new sites (0 = off) |
+| `REDOWEBS_NEW_SITE_GENERATION_CREDITS_DEFAULT` | `1` | Credits spent on a new site's initial generation |
+| `REDOWEBS_DRAFT_EXPIRY_DAYS_DEFAULT` | `7` | Wizard drafts' folders are deleted after this |
+| `REDOWEBS_ALLOW_PEOPLE_IN_IMAGES_DEFAULT` | `0` | `1` lets image prompts include people |
+| `REDOWEBS_IMAGE_COST_ESTIMATE_USD_DEFAULT` | `0.05` | Per-image cost estimate, shown on the admin page |
+
+`REDOWEBS_IMAGE_FREE_BATCHES_PER_DAY_DEFAULT` (`3`) also exists but is unused
+since the R2 revision (images after purchase), and the pipeline cost gate no
+longer adds image cost either. Two plain settings have no admin page:
+`REDOWEBS_IMAGE_RUN_STALE_MINUTES` (default `30`: a run's queued/running rows
+older than this are marked failed when the next run starts, so a crashed
+worker can't block the tier) and `REDOWEBS_SECTION_IMAGE_TIMEOUT_SECONDS`
+(default `60`, per-request deadline for section images).
+
+Optional fonts: `backend/assets/fonts/` can hold OFL `.ttf`/`.otf` files for
+the logo lockup in a new site's ZIP (`brand/logo-full.png`). Without them
+Pillow's built-in font is used. The app never downloads fonts; see
+`backend/assets/fonts/README.md` for which files to add.
+
 Without the PayPal variables the checkout page says payments aren't available
 yet; everything else works. See `docs/paypal-payments-plan.md` for the PayPal
 business-account settings card payments need.
@@ -105,6 +140,10 @@ cd "G:\Current Works\ReDoWebs\backend"
 .\venv\Scripts\Activate.ps1        # Git Bash: source venv/Scripts/activate
 python -m alembic upgrade head
 ```
+
+Since Phase 2 this also applies the three additive Phase 2 migrations
+(`2851f1f6b786` foundations, `f1eb28eeeedb` post-purchase image runs,
+`ce82fdaaeb00` image cost per run); run it after pulling.
 
 ### 2.4 Start the API server
 

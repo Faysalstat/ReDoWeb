@@ -446,6 +446,7 @@ Backend (`routers/admin/`) and client-ng `admin/` only:
 - **Per-job cost breakdown** (`admin_analytics_service.get_token_usage_by_job`): `image_generation` usage as its own line. It's already keyed by `purpose`; check it renders.
 - **Users page**: free batches used today / paid batches (read from `image_batches`).
 - Tests: `test_admin_router_permissions.py` covers the new admin routes (non-admin → 403).
+- *As built (T8.4, T8.5, T3.14):* the brief and image runs come from `GET /api/v1/admin/projects/{id}/brand-images` (candidate images via `.../tiers/{tier}/brand-images/{candidate_id}`) and `GET /api/v1/admin/users/{id}/image-runs`. Image usage rows have `job_id` null, so image cost is **separate from generation cost**: it shows per run and as a project total on the images panel (OpenRouter's reported cost), never in a job's breakdown. On a purchased redesign tier the image panel's **Original** is the crawled logo/hero (FR-P2-49); that is expected.
 
 ---
 

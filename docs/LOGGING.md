@@ -62,7 +62,7 @@ To add a field to one line, use `logger.info("…", extra={"event": "x.y", "dura
 | `billing.reconciled` / `billing.reconcile_error` / `billing.reconcile_run` | workers/billing_reconcile: a stale pending purchase resolved / couldn't be checked / run summary | INFO / WARNING |
 | *(SEO job lines)* | `services/job_progress.py` (`app.jobs` logger) | as before |
 
-#### Phase 2 events (added 2026-11-29, T3.5)
+#### Phase 2 events (added 2026-11-29, T3.5; completed 2026-11-30, T9.3c)
 
 **Generate logo & hero** (`image_gen.*`). The run task (`workers/tasks_images.py`) opens a scope with `project_id`, `tier` and `run_number`, and each role thread adds `role`. So every nested line also carries them, including lines from `image_agent`, `openrouter_client` and moderation, and the `ai.call.*` lines of the image requests. No line carries the image prompt, the brief text (business name, description, style notes) or the moderation model's reason.
 
@@ -91,7 +91,7 @@ To add a field to one line, use `logger.info("…", extra={"event": "x.y", "dura
 | `brand_swap.reapply_failed` | brand_swap_service: re-apply after a full-site/SEO build failed (the build stays succeeded) | WARNING |
 | `brand_swap.select_failed` | routers/brand_images: unexpected error during a switch. project_id, tier, role (traceback) | ERROR |
 
-Usage rows (`token_usage_logs.purpose`): `image_generation`, `image_qc` and `image_moderation`. The wizard's blueprint call logs `blueprint_extraction`, the same as a redesign.
+Usage rows (`token_usage_logs.purpose`): `image_generation`, `image_qc` and `image_moderation`. The wizard's blueprint call logs `blueprint_extraction`, the same as a redesign. The other purposes are unchanged: `blueprint_extraction`, `blueprint_extraction_full_site`, `generation`, `full_site_generation` and `seo`. Since T3.14 (2026-11-29, migration `ce82fdaaeb00`) image rows store **OpenRouter's reported `usage.cost`** in `token_usage_logs.cost_estimate_usd` (image models are priced per image, so the token estimate would be ~$0), falling back to the pricing-table estimate when no cost was reported, and carry the run's `tier` and `run_number`. Image usage rows have `job_id` null, so they never add to a generation job's cost. The admin sees it separately: `GET /api/v1/admin/projects/{id}/brand-images` (cost per run) and `GET /api/v1/admin/users/{id}/image-runs`.
 
 **Design a new website** (`brief.*`) and the rest:
 
@@ -102,7 +102,11 @@ Usage rows (`token_usage_logs.purpose`): `image_generation`, `image_qc` and `ima
 | `brief.submitted` | routers/projects `POST /projects/new-site`: project_id, user_id, draft_id, has_logo, has_hero | INFO |
 | `brief.brand_asset_missing` | draft_service hand-off: a selected logo/hero couldn't be copied (reason = error type) | WARNING |
 | `brief.blueprint_ready` / `brief.blueprint_failed` | workers/tasks_brief: page_count, has_logo, has_hero, cost_gated / failure | INFO / WARNING |
+| `blueprint_review.brief_call_failed` | blueprint_review (from-brief content call): the call for one page failed, so that page keeps the drafted sections. page_index, error (≤300 chars) | WARNING |
+| `blueprint_review.faq_guard_dropped` | blueprint_review: FAQ entries not backed by the brief were dropped (FR-P2-13; counts and page in the message) | INFO |
 | `full_site.brief_missing` | tasks_full_site: a new-site project has no wizard brief, so the inner pages are reviewed with an empty one (reason) | WARNING |
+| `tier_actions.page_count_fallback` | tier_actions_service: a new site's page count couldn't be read, so 1 is used. project_id, reason | WARNING |
+| `download.new_site_blueprint_unreadable` / `new_site_brand_failed` / `new_site_page_failed` | new_site_zip: blueprint.json unreadable (no checklist or link cleanup) / `brand/` files left out / one page shipped as-is. The ZIP is still served (traceback) | WARNING |
 | `storage.draft_cleanup` | storage_cleanup_service: drafts_checked, drafts_cleaned, drafts_skipped_busy, bytes_freed, errors, dry_run | INFO |
 | `storage.cleanup_pass_failed` | workers/storage_cleanup: one cleanup pass raised (pass name; the other passes still run) | ERROR |
 | `admin.phase2_settings_updated` | admin cost-gate config: user_id, the changed setting keys | INFO |
