@@ -3,7 +3,7 @@
 **Design a new website + AI logo/hero image agent**
 
 - Status: **in progress** (build status: [phase2-workflow.md](phase2-workflow.md))
-- Written: 2026-11-26, from a requirements interview (2026-11-22) and a code-compatibility review (2026-11-24). **Revised 2026-11-28 (R2, below): AI images move to after purchase.**
+- Written: 2026-11-26, from a requirements interview (2026-11-22) and a code-compatibility review (2026-11-24). **Revised 2026-11-28 (R2, below): AI images move to after purchase. Revised 2026-11-30 (R3): editable logo brief, exact brand name added by code, hero off by default.**
 - Relationship to v1: this PRD *adds to* [PRD.md](PRD.md). Everything in PRD.md and in CLAUDE.md's "Settled decisions" still applies unless a section below names a change explicitly. Section 10 lists what must not break.
 
 ---
@@ -73,6 +73,31 @@
   - Purchased tiers are never cleaned up, so candidates stay. `plan_project_cleanup` doesn't touch them.
   - An admin project deletion removes them with the rest of the folder.
   - Candidate images are served through an owner-checked route, never through `/preview`.
+
+---
+
+## R3 — Revision 2026-11-30: editable logo brief, exact brand name, logo only
+
+**Decision (user, 2026-11-30, after the first real image run).** The symbol-only logo lost the brand name, especially on redesigns, where the swapped logo replaces an image that already contained the name.
+
+**What changes:**
+- **FR-P2-56 — Logo brief.** Before each run, the image panel shows a small **Logo brief**, saved per project, with two fields:
+  - **Brand name**, pre-filled from the reviewed blueprint's `site_name`;
+  - **Logo idea**, pre-filled with a suggestion built from the business type and services.
+
+  Editing is free and runs cost as before. Both fields go through the §5.7 moderation pre-check and the usual sanitising and length caps, and the fixed prompt clauses still apply.
+- **FR-P2-57 — Exact name added by code.** The AI still draws a **symbol only**, and §6.1 is unchanged for the model. After the quality check, code renders a **lockup**: the symbol plus the exact brand name in the site's heading font (`image_postprocess.render_logo_full`, using the local fonts in `backend/assets/fonts/`), with light and dark variants.
+  - The lockup is what users see, switch to, and get in the ZIP.
+  - The spelling of the name can never be wrong.
+- **FR-P2-58 — No duplicate name.** On new sites, the generator's text wordmark (`data-rdw="logo"`) is replaced by the lockup image when a logo is applied. The name stays available to screen readers and SEO through `alt`. **Original** restores the wordmark exactly.
+- **FR-P2-59 — Hero off by default.** A new admin setting, `hero_generation_enabled`, defaults to **off**. While it is off:
+  - a run makes **3 logos only**;
+  - the panel shows only the Logo row, and the button reads "Generate logo";
+  - the price is unchanged (first run included, then 2 credits per run).
+
+  Section images follow the existing `section_image_count` setting; set it to 0 to keep runs logo-only. Turning the hero back on needs no code change.
+
+**Unchanged:** the purchase gating, credit rules, switching and Original, the quality check (a logo symbol must still contain no text), and redesign/new-site rendering without a selection.
 
 ---
 
