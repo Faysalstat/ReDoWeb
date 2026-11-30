@@ -358,8 +358,11 @@ def list_projects(
     for job in jobs:
         latest_tier_by_project.setdefault(job.project_id, job.tier)
     purchased = wallet_service.purchased_download_tiers(db, current_user.id, [p.id for p in projects])
-    # Only projects without a URL (kind="new") need a site name to display.
-    site_names = project_display.current_site_names(db, [p.id for p in projects if p.source_url is None])
+    # Only projects without a URL, or new sites (their `site_name`), need a
+    # site name; one batched query, none for a page of redesigns.
+    site_names = project_display.current_site_names(
+        db, [p.id for p in projects if p.source_url is None or p.kind == "new"]
+    )
 
     return [
         ProjectListItem(
@@ -371,6 +374,7 @@ def list_projects(
             tier=latest_tier_by_project.get(p.id),
             purchased_tiers=purchased.get(p.id, []),
             previews_expired=p.previews_expired_at is not None,
+            site_name=site_names.get(p.id) if p.kind == "new" else None,
         )
         for p in projects
     ]

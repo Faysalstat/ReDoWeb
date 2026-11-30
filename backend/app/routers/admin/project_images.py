@@ -73,6 +73,7 @@ def _runs(project_id, tier: str, batches, selections: dict, run_costs: dict | No
                 qc=c.get("qc") if isinstance(c.get("qc"), dict) else None,
                 image_url=_image_url(project_id, tier, c["id"]) if brand_images_service.servable(batch, c) else None,
                 applied=(str(batch.id), c["id"]) in applied,
+                applied_slot=c["applied_slot"] if batch.role == "section" and isinstance(c.get("applied_slot"), int) else None,
             )
             for batch in rows
             for c in batch.candidates or []

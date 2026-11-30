@@ -62,17 +62,6 @@ FAILURE_MESSAGE = "Something went wrong while building your new site. Please try
 SECTION_IMAGE_EXTRA_USD = 0.0
 
 
-def _load_draft(db, project) -> ProjectDraft:
-    """The project's wizard draft, checked to be a "new" draft of the same
-    user. Raises LookupError when there isn't one."""
-    draft = db.get(ProjectDraft, project.brand_draft_id) if project.brand_draft_id else None
-    if draft is None:
-        draft = db.query(ProjectDraft).filter(ProjectDraft.submitted_project_id == project.id).first()
-    if draft is None or draft.user_id != project.user_id or draft.kind != "new":
-        raise LookupError(f"no new-site draft for project {project.id}")
-    return draft
-
-
 def build_brief_files(
     project_root: Path,
     project_id: str,
@@ -154,8 +143,8 @@ def build_brief_blueprint_task(project_id: str, tier_keys: list[str]) -> str:
         try:
             if project.kind != "new":
                 raise ValueError(f"project {project_id} is not a new-site project")
-            draft = _load_draft(db, project)
-            answers = NewSiteAnswers.model_validate(draft.answers or {})
+            draft = draft_service.load_project_draft(db, project)
+            answers = draft_service.draft_answers(draft)
             result = build_brief_files(
                 project_root,
                 project_id,

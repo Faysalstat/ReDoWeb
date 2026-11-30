@@ -87,3 +87,71 @@ def test_route_without_kind_passes_none(admin_client):
     resp = client.get("/api/v1/admin/projects")
     assert resp.status_code == 200
     assert calls[-1]["kind"] is None
+
+
+# --- kind combined with status / tier / search (T9.3a) ------------------------
+
+
+class _RecordingSession:
+    """Records the statements list_projects builds; returns an empty page."""
+
+    def __init__(self):
+        self.statements: list = []
+
+    def scalar(self, stmt):
+        self.statements.append(stmt)
+        return 0
+
+    def execute(self, stmt):
+        self.statements.append(stmt)
+        return types.SimpleNamespace(all=lambda: [])
+
+
+def _list_sql(**kwargs) -> str:
+    db = _RecordingSession()
+    page = admin_analytics_service.list_projects(db, **kwargs)
+    assert page.items == [] and page.total == 0
+    # statements[0] is the count over the filtered query, statements[1] the page.
+    assert len(db.statements) == 2
+    return _sql(db.statements[1])
+
+
+def test_kind_and_status_are_both_applied():
+    sql = _list_sql(kind="new", status="ready")
+    assert "projects.kind = 'new'" in sql
+    assert "projects.status = 'ready'" in sql
+    assert "projects.kind = 'new' AND" in sql or "AND projects.kind = 'new'" in sql
+
+
+def test_kind_and_tier_are_both_applied():
+    sql = _list_sql(kind="redesign", tier="pro")
+    assert "projects.kind = 'redesign'" in sql
+    assert "generation_jobs.tier = 'pro'" in sql
+
+
+def test_kind_status_tier_and_search_together():
+    sql = _list_sql(kind="new", status="failed", tier="premium", search="bakery")
+    for fragment in (
+        "projects.kind = 'new'",
+        "projects.status = 'failed'",
+        "generation_jobs.tier = 'premium'",
+        "%bakery%",
+    ):
+        assert fragment in sql, fragment
+
+
+def test_count_query_uses_the_same_filters():
+    db = _RecordingSession()
+    admin_analytics_service.list_projects(db, kind="new", status="ready", tier="pro")
+    count_sql = _sql(db.statements[0])
+    for fragment in ("projects.kind = 'new'", "projects.status = 'ready'", "generation_jobs.tier = 'pro'"):
+        assert fragment in count_sql, fragment
+
+
+def test_route_passes_kind_with_status_and_tier(admin_client):
+    client, calls = admin_client
+    resp = client.get("/api/v1/admin/projects", params={"kind": "new", "status": "ready", "tier": "pro"})
+    assert resp.status_code == 200
+    assert calls[-1]["kind"] == "new"
+    assert calls[-1]["status"] == "ready"
+    assert calls[-1]["tier"] == "pro"

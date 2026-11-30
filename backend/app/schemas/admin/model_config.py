@@ -32,7 +32,14 @@ class AdminVisionModelResponse(BaseModel):
 
 
 class AdminVisionModelUpdateRequest(BaseModel):
-    model_name: str
+    # Same limits as AdminImageModelUpdateRequest: stripped first, so a blank
+    # value is a 422; over 128 chars is a 422 instead of a DB error (500).
+    model_name: str = Field(min_length=1, max_length=MODEL_NAME_MAX_LENGTH)
+
+    @field_validator("model_name", mode="before")
+    @classmethod
+    def _strip(cls, value):
+        return value.strip() if isinstance(value, str) else value
 
 
 class AdminModelSettingResponse(AdminVisionModelResponse):

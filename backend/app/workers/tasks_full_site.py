@@ -7,17 +7,14 @@ from pathlib import Path
 from ..ai.blueprint_legacy_compat import render_design_md_compat
 from ..ai.blueprint_review import SOURCE_KIND_NEW, review_blueprint
 from ..ai.blueprint_schema import BlueprintDocument
-from ..ai.brief_blueprint import build_brief_text
 from ..ai.errors import GenerationError
 from ..ai.site_generator import generate_full_site
 from ..config import get_settings
 from ..db.session import SessionLocal
 from ..models import Blueprint, GenerationJob, GenerationOutput, Project, TokenUsageLog
-from ..schemas.draft import NewSiteAnswers
-from ..services import brand_swap_service, model_config_service, token_usage_service
+from ..services import brand_swap_service, draft_service, model_config_service, token_usage_service
 from ..services.blueprint_service import build_blueprint_row
 from ..services.preview_service import build_preview_url_path
-from .tasks_brief import _load_draft
 
 logger = logging.getLogger(__name__)
 
@@ -38,8 +35,7 @@ def _review_source_kwargs(db, project) -> dict:
     brief_text = ""
     reason = "empty_brief"
     try:
-        draft = _load_draft(db, project)
-        brief_text = build_brief_text(NewSiteAnswers.model_validate(draft.answers or {}))
+        brief_text = draft_service.project_brief_text(db, project)
     except (LookupError, ValueError) as exc:
         reason = type(exc).__name__
     if not brief_text.strip():

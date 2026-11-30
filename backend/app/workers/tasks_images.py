@@ -59,13 +59,13 @@ from ..services import (
     brand_images_service,
     brand_swap_service,
     cost_settings_service,
+    draft_service,
     image_credit_service,
     model_config_service,
     token_usage_service,
 )
 from ..services.brand_swap_service import CANDIDATES_DIR
 from ..services.wallet_service import InsufficientCreditsError
-from .tasks_brief import _load_draft
 
 logger = logging.getLogger(__name__)
 
@@ -94,7 +94,7 @@ def _answers(db, project) -> NewSiteAnswers | None:
     if getattr(project, "kind", None) != "new":
         return None
     try:
-        return NewSiteAnswers.model_validate(_load_draft(db, project).answers or {})
+        return draft_service.draft_answers(draft_service.load_project_draft(db, project))
     except (LookupError, ValueError):
         return None
 
@@ -105,8 +105,15 @@ def _record(db, project, model: str, purpose: str, usage: dict, tier: str, run_n
     estimate is ~$0). An aggregated usage dict carries the sum of the costs
     the responses reported; when none reported one (cost None) the row
     falls back to the pricing-table estimate. A batch where only some
-    responses reported a cost keeps that partial sum (no mixing with the
-    token estimate): simple, and OpenRouter reports it on every response."""
+    responses reported a cost stores that sum plus the pricing-table
+    estimate of the unreported calls' tokens (image_agent._add_usage keeps
+    them apart as unreported_prompt_tokens / unreported_completion_tokens)."""
+    cost = usage.get("cost")
+    unreported = (int(usage.get("unreported_prompt_tokens") or 0), int(usage.get("unreported_completion_tokens") or 0))
+    if token_usage_service.reported_cost_usd(cost) is not None and any(unreported):
+        cost = cost + token_usage_service.estimate_cost_usd(
+            model, *unreported, token_usage_service.get_model_pricing(db)
+        )
     token_usage_service.record_usage(
         db,
         project_id=project.id,
@@ -116,7 +123,7 @@ def _record(db, project, model: str, purpose: str, usage: dict, tier: str, run_n
         purpose=purpose,
         prompt_tokens=int(usage.get("prompt_tokens") or 0),
         completion_tokens=int(usage.get("completion_tokens") or 0),
-        cost_override_usd=usage.get("cost"),
+        cost_override_usd=cost,
         tier=tier,
         run_number=run_number,
     )
@@ -384,6 +391,21 @@ def _remove_run_dir(project_root: Path, tier: str, run_number: int) -> None:
         pass
 
 
+def _mark_applied_slots(row, best: dict, applied: dict[str, list[int]]) -> None:
+    """Stores `applied_slot` (N of data-rdw="section-N") on each section
+    candidate placed in at least one output dir, so the run can report
+    whether its section images were placed (T9.3a). A new list, so the JSON
+    column change is detected."""
+    placed = {number for numbers in applied.values() for number in numbers}
+    slots = {c.id: slot + 1 for slot, c in best.items() if slot + 1 in placed}
+    if not slots:
+        return
+    row.candidates = [
+        {**c, "applied_slot": slots[c["id"]]} if isinstance(c, dict) and c.get("id") in slots else c
+        for c in row.candidates or []
+    ]
+
+
 def _apply_sections(db, project, tier: str, run_number: int, row, batch, project_root: Path) -> dict:
     """FR-P2-51: best-effort auto-apply of the passing section candidates
     (at most one per slot) into data-rdw="section-{slot+1}"."""
@@ -409,6 +431,7 @@ def _apply_sections(db, project, tier: str, run_number: int, row, batch, project
             for slot, c in sorted(best.items())
         }
         applied = brand_swap_service.apply_section_images(project_root, tier, images)
+        _mark_applied_slots(row, best, applied)
         db.commit()
         return applied
     except Exception:

@@ -421,7 +421,7 @@ def _new_site(env, monkeypatch):
     (env.root / "metadata.json").write_text(json.dumps({"kind": "new"}), encoding="utf-8")
     (env.root / "generated" / TIER / "index.html").write_text(NEW_INDEX, encoding="utf-8")
     monkeypatch.setattr(
-        tasks_images, "_load_draft",
+        tasks_images.draft_service, "load_project_draft",
         lambda db, project: types.SimpleNamespace(answers={"business_name": "Acme", "style_notes": "calm blues"}),
     )
 
@@ -447,6 +447,8 @@ def test_new_site_run_makes_sections_and_auto_applies_them(env, monkeypatch):
     assert env.moderation_calls[0]["name"] == "Acme" and env.moderation_calls[0]["notes"] == "calm blues"
     # Slots 1 and 2 exist in the page; the third candidate has nowhere to go.
     assert result["sections_applied"] == {"preview": [1, 2]}
+    # T9.3a: the placed candidates carry their slot on the row.
+    assert sorted(c["applied_slot"] for c in rows["section"].candidates if c.get("applied_slot")) == [1, 2]
     html = (env.root / "generated" / TIER / "index.html").read_text(encoding="utf-8")
     assert '<div data-rdw="section-1" class="slot"><img src="images/brand-section-1.webp"' in html
     assert 'data-rdw-swap="section-2"' in html and "section-3" not in html
@@ -496,6 +498,7 @@ def test_section_apply_failure_never_fails_the_run(env, monkeypatch):
     result = _run(env, 1)
     assert result["status"] == "succeeded" and result["sections_applied"] == {}
     assert {r.status for r in _rows(env, 1).values()} == {"succeeded"}
+    assert not any(c.get("applied_slot") for c in _rows(env, 1)["section"].candidates)
     assert (env.root / "generated" / TIER / "index.html").read_text(encoding="utf-8") == NEW_INDEX
 
 

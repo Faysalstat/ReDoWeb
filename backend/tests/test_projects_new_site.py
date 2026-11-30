@@ -414,6 +414,54 @@ def test_null_url_project_in_owner_list(read_env, site_rows, expected):
     assert item["kind"] == "new"
 
 
+class _CountingSession(FakeSession):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.execute_count = 0
+
+    def execute(self, statement):
+        self.execute_count += 1
+        return super().execute(statement)
+
+
+def test_owner_list_site_name_for_new_sites_one_query(read_env):
+    other_id = uuid.UUID("44444444-4444-4444-4444-444444444444")
+    redesign_id = uuid.UUID("55555555-5555-5555-5555-555555555555")
+    projects = [
+        _new_project(),
+        _new_project(id=other_id, source_url="https://bloom.test/"),
+        _new_project(id=redesign_id, kind="redesign", source_url="https://old.example/"),
+    ]
+    read_env.session = _CountingSession(
+        [],
+        rows={Project: projects, GenerationJob: []},
+        execute_rows=[(PROJECT_ID, "Bloom Bakery"), (other_id, "Bloom Two"), (redesign_id, "Never used")],
+    )
+    res = read_env.http.get("/api/v1/projects")
+    assert res.status_code == 200
+    by_id = {item["project_id"]: item for item in res.json()}
+    assert by_id[str(PROJECT_ID)]["site_name"] == "Bloom Bakery"
+    assert by_id[str(PROJECT_ID)]["source_url"] == "Bloom Bakery (new site)"
+    # A new site with a domain keeps its URL and still gets its name.
+    assert by_id[str(other_id)]["site_name"] == "Bloom Two"
+    assert by_id[str(other_id)]["source_url"] == "https://bloom.test/"
+    # A redesign gets null and its URL unchanged.
+    assert by_id[str(redesign_id)]["site_name"] is None
+    assert by_id[str(redesign_id)]["source_url"] == "https://old.example/"
+    assert read_env.session.execute_count == 1
+
+
+def test_owner_list_of_redesigns_runs_no_site_name_query(read_env):
+    project = _new_project(kind="redesign", source_url="https://old.example/")
+    read_env.session = _CountingSession([], rows={Project: [project], GenerationJob: []})
+    res = read_env.http.get("/api/v1/projects")
+    assert res.status_code == 200
+    [item] = res.json()
+    assert item["site_name"] is None
+    assert item["source_url"] == "https://old.example/"
+    assert read_env.session.execute_count == 0
+
+
 def test_null_url_project_status(read_env):
     project = _new_project()
     read_env.session = FakeSession(

@@ -32,6 +32,7 @@ from bs4 import BeautifulSoup
 
 from ..ai import image_postprocess
 from ..ai.blueprint_schema import BlueprintDocument
+from ..ai.site_generator import page_output_filenames
 from ..ai.placeholder_links import (
     blueprint_facts,
     blueprint_has_placeholders,
@@ -88,9 +89,7 @@ def _load_blueprint(project_root: Path) -> BlueprintDocument | None:
 
 
 def _page_names(blueprint: BlueprintDocument) -> list[str]:
-    from ..ai.site_generator import _page_output_filenames
-
-    return _page_output_filenames([page.page_url for page in blueprint.pages])
+    return page_output_filenames([page.page_url for page in blueprint.pages])
 
 
 def render_checklist(blueprint: BlueprintDocument | None) -> str:
@@ -104,8 +103,15 @@ def render_checklist(blueprint: BlueprintDocument | None) -> str:
         "Pages that aren't in this download yet appear once all pages are generated.",
         "",
     ]
+    if blueprint is None:
+        lines += [
+            "This checklist could not be generated (the site's content file was unreadable).",
+            "Check the contact details and any \"add your own\" boxes on every page by hand.",
+            "",
+        ]
+        return "\n".join(lines)
     found = False
-    if blueprint is not None and blueprint_has_placeholders(blueprint):
+    if blueprint_has_placeholders(blueprint):
         for page, filename in zip(blueprint.pages, _page_names(blueprint)):
             entries: list[tuple[str, list[str]]] = []
             contact = page.sections.contact

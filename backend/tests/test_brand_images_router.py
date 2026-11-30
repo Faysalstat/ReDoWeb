@@ -235,8 +235,10 @@ def test_list_shows_runs_candidates_selection_quote_and_v(env, client):
     assert body["next_run_credits"] == 2 and body["next_run_included"] is False
     assert body["v"] == 0
     assert body["selections"] == [
-        {"role": "logo", "candidate_id": None, "batch_id": None, "version": 0, "applied_at": None, "dirs": {}},
-        {"role": "hero", "candidate_id": None, "batch_id": None, "version": 0, "applied_at": None, "dirs": {}},
+        {"role": "logo", "candidate_id": None, "batch_id": None, "version": 0, "applied_at": None, "dirs": {},
+         "original_image_url": f"{BASE}/original/logo"},
+        {"role": "hero", "candidate_id": None, "batch_id": None, "version": 0, "applied_at": None, "dirs": {},
+         "original_image_url": None},
     ]
     assert [r["run_number"] for r in body["runs"]] == [2, 1]
     run1 = body["runs"][1]
@@ -622,3 +624,102 @@ def test_get_shows_a_stale_run_as_failed_and_not_active_without_writing(start_en
 )
 def test_brand_images_status_stale_and_section_only(rows, expected):
     assert tier_actions_service.brand_images_status(rows) == expected
+
+
+# --- T9.3a: Original thumbnail + sections_applied ---------------------------------
+
+
+def test_original_logo_is_served_before_and_after_a_switch(env, client):
+    _purchase(env)
+    _add_run(env)
+    original = (env.root / "generated" / TIER / "images" / "logo.png").read_bytes()
+
+    res = client.get(f"{BASE}/original/logo")
+    assert res.status_code == 200 and res.content == original
+    assert res.headers["content-type"] == "image/png"
+    assert res.headers["x-content-type-options"] == "nosniff"
+    assert "sandbox" in res.headers["content-security-policy"]
+
+    body = client.post(f"{BASE}/select", json={"role": "logo", "candidate_id": "logo1a"}).json()
+    assert body["selections"][0]["original_image_url"] == f"{BASE}/original/logo"
+    assert client.get(f"{BASE}/original/logo").content == original
+
+
+def test_original_overwritten_at_the_stable_name_comes_from_the_backup(env, client):
+    images = env.root / "generated" / TIER / "images"
+    original = _png((60, 30), (0, 0, 200))
+    (images / "brand-logo.png").write_bytes(original)
+    (env.root / "generated" / TIER / "index.html").write_text(
+        ORIGINAL_INDEX.replace("images/logo.png", "images/brand-logo.png"), encoding="utf-8"
+    )
+    (env.root / "blueprint" / "blueprint.json").write_text('{"meta": {"logo": "brand_assets/brand-logo.png"}}')
+    _purchase(env)
+    _add_run(env)
+
+    client.post(f"{BASE}/select", json={"role": "logo", "candidate_id": "logo1a"})
+    assert (images / "brand-logo.png").read_bytes() != original  # the candidate took the stable name
+
+    res = client.get(f"{BASE}/original/logo")
+    assert res.status_code == 200 and res.content == original
+
+
+def test_no_original_image_is_null_and_404(env, client):
+    _purchase(env)
+    body = client.get(BASE).json()
+    assert body["selections"][1]["role"] == "hero" and body["selections"][1]["original_image_url"] is None
+    assert client.get(f"{BASE}/original/hero").status_code == 404
+    # A missing file is "no original" too.
+    (env.root / "generated" / TIER / "images" / "logo.png").unlink()
+    assert client.get(BASE).json()["selections"][0]["original_image_url"] is None
+    assert client.get(f"{BASE}/original/logo").status_code == 404
+
+
+@pytest.mark.parametrize("role", ["section", "LOGO", "logo.png", "favicon", "..%2Flogo"])
+def test_original_route_refuses_other_roles(env, client, role):
+    _purchase(env)
+    assert client.get(f"{BASE}/original/{role}").status_code == 404
+
+
+def test_original_svg_is_never_served(env, client):
+    (env.root / "generated" / TIER / "images" / "logo.svg").write_text("<svg><script>alert(1)</script></svg>")
+    (env.root / "blueprint" / "blueprint.json").write_text('{"meta": {"logo": "snapshot/assets/logo.svg"}}')
+    _purchase(env)
+    assert client.get(BASE).json()["selections"][0]["original_image_url"] is None
+    assert client.get(f"{BASE}/original/logo").status_code == 404
+
+
+def test_original_route_is_owner_only_hides_deleted_and_needs_a_purchase(env, client):
+    path = f"{BASE}/original/logo"
+    assert client.get(path).status_code == 403
+    _purchase(env)
+    _login(env.other)
+    assert client.get(path).status_code == 404
+    _login(env.me)
+    env.project.deleted_at = datetime.now(timezone.utc)
+    assert client.get(path).status_code == 404
+    env.project.deleted_at = None
+    assert client.get(path).status_code == 200
+
+
+def test_runs_report_whether_section_images_were_placed(env, client):
+    _purchase(env)
+    _add_run(env, 1)
+    folder = env.root / "brand_candidates" / TIER / "1"
+    (folder / "section-a.webp").write_bytes(b"x")
+    _add_run(
+        env, 1, role="section",
+        candidates=[{"id": "s1a", "path": f"brand_candidates/{TIER}/1/section-a.webp", "passed": True,
+                     "qc": {}, "applied_slot": 1}],
+    )
+    _add_run(env, 2, is_free=False)
+    _add_run(
+        env, 2, role="section", is_free=False,
+        candidates=[{"id": "s2a", "path": f"brand_candidates/{TIER}/2/section-a.webp", "passed": True, "qc": {}}],
+    )
+
+    runs = {r["run_number"]: r for r in client.get(BASE).json()["runs"]}
+    assert runs[1]["sections_applied"] is True
+    assert runs[2]["sections_applied"] is False
+    # applied_slot never reaches the candidate entries.
+    assert all(set(c) == {"candidate_id", "batch_id", "role", "passed", "qc", "image_url"}
+               for r in runs.values() for c in r["candidates"])

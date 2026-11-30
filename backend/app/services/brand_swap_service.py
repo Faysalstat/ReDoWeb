@@ -58,6 +58,7 @@ import shutil
 from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 
 from PIL import Image
 from sqlalchemy import text
@@ -549,6 +550,34 @@ def _apply_dirs(dirs, journal, status, backup_root, new_site, role, stable, file
             entry["edits"][p.relative_to(d).as_posix()] = done
             _write(p, text)
         status[key] = "applied"
+
+
+def original_image_file(project_root: Path, tier: str, role: str, selection=None) -> Path | None:
+    """The tier's Original logo / hero file, for the owner's "Original"
+    thumbnail (T9.3a), or None when there is no original image (a text
+    wordmark, a gradient hero, an unsupported type such as SVG, or a missing
+    file). The name is the selection's recorded original_ref, else (before
+    the first switch) the same one apply_selection would record. Read-only:
+    no file is changed, so no tier_lock is needed. An original overwritten
+    at the stable name is read from its backup."""
+    if role not in SWAP_ROLES:
+        raise BrandSwapError("Invalid role.")
+    root = Path(project_root).resolve()
+    dirs = output_dirs(root, tier)
+    if not dirs or dirs[0][0] != "preview":
+        return None
+    probe = selection if selection is not None else SimpleNamespace(details=None, original_ref=None)
+    try:
+        name, _ = _originals(root, role, is_new_site(root), probe, dirs)
+    except (OSError, ValueError):
+        return None
+    if not name or Path(name).name != name or Path(name).suffix.lower() not in _IMAGE_EXTS:
+        return None
+    for path in (_swap_root(root, tier) / "backup" / "preview" / name, dirs[0][1] / "images" / name):
+        path = _inside(root, path)
+        if path.is_file():
+            return path
+    return None
 
 
 def restore_original(project_root: Path, selection) -> int:

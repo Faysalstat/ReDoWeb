@@ -31,6 +31,9 @@ class BrandImageRun(BaseModel):
     created_at: datetime | None = None
     finished_at: datetime | None = None
     candidates: list[BrandImageCandidate] = []
+    # New sites: this run's section images were placed in at least one
+    # data-rdw="section-N" slot (they are auto-applied, not switchable).
+    sections_applied: bool = False
 
 
 class BrandImageSelectionState(BaseModel):
@@ -42,6 +45,10 @@ class BrandImageSelectionState(BaseModel):
     applied_at: datetime | None = None
     # per output dir (preview / full / seo): applied | not_used | original
     dirs: dict[str, str] = {}
+    # Owner-only route serving the tier's Original image for this role, for
+    # the "Original" thumbnail; null when there is none (e.g. a text
+    # wordmark logo or a gradient hero).
+    original_image_url: str | None = None
 
 
 class BrandImagesResponse(BaseModel):

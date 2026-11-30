@@ -7,6 +7,7 @@ stub SQLite table, never against a real database.
 """
 
 import importlib.util
+import types
 import uuid
 from pathlib import Path
 
@@ -17,9 +18,11 @@ from alembic.operations import Operations
 from sqlalchemy import create_engine, inspect
 from sqlalchemy.orm import Session
 
+from app.ai import image_agent
 from app.db.base import Base
 from app.models import TokenUsageLog, User
 from app.services.token_usage_service import record_usage
+from app.workers import tasks_images
 
 _MIGRATION = (
     Path(__file__).resolve().parent.parent / "alembic" / "versions" / "ce82fdaaeb00_token_usage_image_run.py"
@@ -85,6 +88,56 @@ def test_reported_zero_cost_is_kept():
 def test_unusable_reported_cost_falls_back_to_the_pricing_table(bad):
     log = _call(_FakeSession(), cost_override_usd=bad)
     assert log.cost_estimate_usd == 0.90
+
+
+# --- batches where only some calls reported a cost (T9.3a) ----------------------------
+
+
+def _aggregate(*usages):
+    total = image_agent._empty_usage()
+    for usage in usages:
+        image_agent._add_usage(total, usage)
+    return total
+
+
+def test_all_reported_keeps_the_old_usage_shape():
+    total = _aggregate({"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.04},
+                       {"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.04})
+    assert total == {"prompt_tokens": 20, "completion_tokens": 10, "cost": pytest.approx(0.08)}
+
+
+def test_unreported_calls_keep_their_tokens_apart():
+    total = _aggregate({"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.04},
+                       {"prompt_tokens": 1_000_000, "completion_tokens": 0})
+    assert total["prompt_tokens"] == 1_000_010 and total["cost"] == pytest.approx(0.04)
+    assert total["unreported_prompt_tokens"] == 1_000_000 and total["unreported_completion_tokens"] == 0
+
+
+def _record(db, usage):
+    project = types.SimpleNamespace(id=uuid.uuid4(), user_id=uuid.uuid4())
+    tasks_images._record(db, project, "openai/gpt-4o-mini", "image_generation", usage, "pro", 1)
+    [log] = db.added
+    return log
+
+
+def test_partial_reported_cost_adds_the_estimate_for_the_unreported_calls():
+    usage = _aggregate({"prompt_tokens": 10, "completion_tokens": 0, "cost": 0.04},
+                       {"prompt_tokens": 2_000_000, "completion_tokens": 1_000_000})
+    log = _record(_FakeSession(), usage)
+    # 0.04 reported + 0.90 estimated for the call without a cost.
+    assert log.cost_estimate_usd == pytest.approx(0.94)
+    assert log.prompt_tokens == 2_000_010 and (log.tier, log.run_number) == ("pro", 1)
+
+
+def test_all_reported_cost_is_stored_as_is():
+    db = _FakeSession()
+    log = _record(db, _aggregate({"prompt_tokens": 2_000_000, "completion_tokens": 0, "cost": 0.04}))
+    assert log.cost_estimate_usd == pytest.approx(0.04) and db.pricing_lookups == 0
+
+
+def test_none_reported_falls_back_to_the_estimate_of_all_tokens():
+    log = _record(_FakeSession(), _aggregate({"prompt_tokens": 2_000_000, "completion_tokens": 1_000_000}))
+    assert log.cost_estimate_usd == pytest.approx(0.90)
 
 
 # --- migration ------------------------------------------------------------------------

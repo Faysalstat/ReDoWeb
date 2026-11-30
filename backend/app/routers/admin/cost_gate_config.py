@@ -3,7 +3,7 @@ import logging
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.exceptions import RequestValidationError
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 from sqlalchemy.orm import Session
 
 from ...auth.dependencies import require_admin
@@ -34,6 +34,19 @@ def _response(key: str, effective_value: float, db: Session) -> AdminCostSetting
     )
 
 
+async def _cost_setting_update_body(request: Request) -> AdminCostSettingUpdateRequest:
+    # NaN/Infinity -> 422, not 500 (see _parse_finite_json_body below).
+    return _parse_finite_json_body(await request.body(), AdminCostSettingUpdateRequest)
+
+
+_COST_SETTING_BODY_DOC = {
+    "requestBody": {
+        "required": True,
+        "content": {"application/json": {"schema": AdminCostSettingUpdateRequest.model_json_schema()}},
+    }
+}
+
+
 @router.get("/cost-gate/threshold", response_model=AdminCostSettingResponse)
 def get_cost_alert_threshold(db: Session = Depends(get_db)) -> AdminCostSettingResponse:
     return _response(
@@ -43,9 +56,9 @@ def get_cost_alert_threshold(db: Session = Depends(get_db)) -> AdminCostSettingR
     )
 
 
-@router.put("/cost-gate/threshold", response_model=AdminCostSettingResponse)
+@router.put("/cost-gate/threshold", response_model=AdminCostSettingResponse, openapi_extra=_COST_SETTING_BODY_DOC)
 def update_cost_alert_threshold(
-    body: AdminCostSettingUpdateRequest,
+    body: AdminCostSettingUpdateRequest = Depends(_cost_setting_update_body),
     db: Session = Depends(get_db),
     current_admin: User = Depends(require_admin),
 ) -> AdminCostSettingResponse:
@@ -65,9 +78,9 @@ def get_usd_per_credit(db: Session = Depends(get_db)) -> AdminCostSettingRespons
     )
 
 
-@router.put("/cost-gate/usd-per-credit", response_model=AdminCostSettingResponse)
+@router.put("/cost-gate/usd-per-credit", response_model=AdminCostSettingResponse, openapi_extra=_COST_SETTING_BODY_DOC)
 def update_usd_per_credit(
-    body: AdminCostSettingUpdateRequest,
+    body: AdminCostSettingUpdateRequest = Depends(_cost_setting_update_body),
     db: Session = Depends(get_db),
     current_admin: User = Depends(require_admin),
 ) -> AdminCostSettingResponse:
@@ -115,13 +128,12 @@ def _reject_non_finite(token: str):
     raise ValueError(token)
 
 
-async def _phase2_update_body(request: Request) -> AdminPhase2SettingsUpdateRequest:
-    """Parses the PUT body by hand. Python's json accepts NaN/Infinity, and
+def _parse_finite_json_body(raw: bytes, model: type[BaseModel]):
+    """Parses a PUT body by hand. Python's json accepts NaN/Infinity, and
     FastAPI's default 422 body echoes the bad input back, which can't be
     serialized for a non-finite float (it turned into a 500). Here a
     non-finite token is refused at parse time with a plain 422, and model
     errors are re-raised without their input values."""
-    raw = await request.body()
     try:
         data = json.loads(raw, parse_constant=_reject_non_finite)
     except ValueError:
@@ -129,10 +141,14 @@ async def _phase2_update_body(request: Request) -> AdminPhase2SettingsUpdateRequ
             [{"type": "json_invalid", "loc": ("body",), "msg": "Body must be valid JSON without NaN or Infinity"}]
         )
     try:
-        return AdminPhase2SettingsUpdateRequest.model_validate(data)
+        return model.model_validate(data)
     except ValidationError as exc:
         errors = exc.errors(include_input=False, include_url=False, include_context=False)
         raise RequestValidationError([{**err, "loc": ("body", *err["loc"])} for err in errors])
+
+
+async def _phase2_update_body(request: Request) -> AdminPhase2SettingsUpdateRequest:
+    return _parse_finite_json_body(await request.body(), AdminPhase2SettingsUpdateRequest)
 
 
 @router.get("/cost-gate/phase2-settings", response_model=AdminPhase2SettingsResponse)

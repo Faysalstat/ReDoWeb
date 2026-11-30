@@ -16,7 +16,9 @@ class AdminCostSettingResponse(BaseModel):
 
 
 class AdminCostSettingUpdateRequest(BaseModel):
-    value: float
+    # A finite float: an overflowing literal like 1e400 parses to inf and is
+    # refused here (NaN/Infinity tokens are refused by the route's parser).
+    value: float = Field(allow_inf_nan=False)
 
 
 # ---------------------------------------------------------------------------

@@ -580,6 +580,14 @@ def _add_usage(total: dict, usage: Any) -> None:
     cost = usage.get("cost")
     if isinstance(cost, (int, float)) and not isinstance(cost, bool):
         total["cost"] = (total["cost"] or 0.0) + cost
+        return
+    # No reported cost for this call: keep its tokens apart, so a batch where
+    # only some calls reported a cost can add the token estimate for the rest
+    # (tasks_images._record). Only added when a call lacks a cost.
+    for key in ("prompt_tokens", "completion_tokens"):
+        value = usage.get(key)
+        if isinstance(value, int) and not isinstance(value, bool):
+            total[f"unreported_{key}"] = total.get(f"unreported_{key}", 0) + value
 
 
 def candidate_dir(project_root: Path, rel_dir: str) -> Path:

@@ -30,6 +30,10 @@ class ProjectListItem(BaseModel):
     purchased_tiers: list[str] = []
     # Past the storage retention window: unpurchased previews are deleted.
     previews_expired: bool = False
+    # A new site's display name (its current blueprint's site_name), even
+    # when it has a domain. Null for a redesign and for a new site that has
+    # no blueprint yet (T9.3a, additive).
+    site_name: str | None = None
 
 
 class ProjectBlueprintSummary(BaseModel):

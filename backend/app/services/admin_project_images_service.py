@@ -2,7 +2,7 @@
 FR-P2-43 as revised by R2; T8.4). Read-only: nothing here writes.
 
 - the wizard brief (`kind == "new"` only): the project's wizard draft,
-  found the same way the brief stage finds it (tasks_brief._load_draft).
+  found the same way the brief stage finds it (draft_service.load_project_draft).
   `ProjectDraft.created_at` is the start of the current draft lifecycle
   (reset when an expired draft is resumed), not the first creation time;
 - every image_batches row of the project grouped by tier, in the order
@@ -23,7 +23,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..models import BrandImageSelection, ImageBatch, ProjectDraft, TokenUsageLog
-from ..workers.tasks_brief import _load_draft
+from .draft_service import load_project_draft
 
 IMAGE_PURPOSES = ("image_generation", "image_qc", "image_moderation")
 
@@ -40,7 +40,7 @@ def project_brief(db: Session, project) -> ProjectDraft | None:
     if getattr(project, "kind", None) != "new":
         return None
     try:
-        return _load_draft(db, project)
+        return load_project_draft(db, project)
     except LookupError:
         return None
 

@@ -27,6 +27,9 @@ class AdminImageCandidate(BaseModel):
     image_url: str | None = None
     # This candidate is the tier's current selection for its role.
     applied: bool = False
+    # Section candidates: the data-rdw="section-N" slot it was auto-applied
+    # to (T9.3a; null when not placed, and for logo / hero).
+    applied_slot: int | None = None
 
 
 class AdminImageRun(BaseModel):

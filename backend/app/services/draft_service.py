@@ -37,9 +37,10 @@ from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from ..ai.brief_blueprint import build_brief_text
 from ..config import get_settings
 from ..models import ImageBatch, ProjectDraft
-from ..schemas.draft import ANSWER_MODELS
+from ..schemas.draft import ANSWER_MODELS, NewSiteAnswers
 from . import brand_assets_service, cost_settings_service
 
 logger = logging.getLogger(__name__)
@@ -379,6 +380,31 @@ def resolve_image(db: Session, draft: ProjectDraft, candidate_id: str) -> Path:
 
 
 # --- hand-off to the project ---------------------------------------------------
+
+
+def load_project_draft(db: Session, project) -> ProjectDraft:
+    """The project's wizard draft, checked to be a "new" draft of the same
+    user. Raises LookupError when there isn't one. Shared by the brief
+    stage, the full-site build, image runs and the admin project page."""
+    draft = db.get(ProjectDraft, project.brand_draft_id) if project.brand_draft_id else None
+    if draft is None:
+        draft = db.query(ProjectDraft).filter(ProjectDraft.submitted_project_id == project.id).first()
+    if draft is None or draft.user_id != project.user_id or draft.kind != "new":
+        raise LookupError(f"no new-site draft for project {project.id}")
+    return draft
+
+
+def draft_answers(draft) -> NewSiteAnswers:
+    """The draft's wizard answers, validated. Raises ValueError (pydantic
+    ValidationError) on answers that don't validate."""
+    return NewSiteAnswers.model_validate(draft.answers or {})
+
+
+def project_brief_text(db: Session, project) -> str:
+    """The brief text built from the project's wizard answers (the same text
+    the brief stage reviews with). Raises LookupError (no draft) or
+    ValueError (answers don't validate)."""
+    return build_brief_text(draft_answers(load_project_draft(db, project)))
 
 
 def copy_selection_to_project(draft: ProjectDraft, project_root: Path) -> dict[str, str | None]:

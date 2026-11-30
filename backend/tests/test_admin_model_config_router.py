@@ -238,9 +238,44 @@ def test_vision_get_returns_stored_value_with_spaces_unchanged(client):
     assert body["effective_model_name"] == "  some/vision-model  "
 
 
-def test_vision_put_stores_value_as_sent(client):
+# --- Vision-model PUT validation (T9.3a) -------------------------------------
+# T9.3a (board): the vision PUT now strips and length-checks like the image
+# models, replacing the T8.1 "stored as sent" pin. The GET above is unchanged.
+
+
+def test_vision_model_over_128_chars_is_422_not_500(client):
+    http, make, _ = client
+
+    response = http.put(f"{BASE}/vision-model", json={"model_name": "x" * 129})
+
+    assert response.status_code == 422
+    with make() as db:
+        assert db.query(AIModelSetting).count() == 0
+
+
+def test_vision_model_of_exactly_128_chars_is_accepted(client):
     http, _, _ = client
+
+    response = http.put(f"{BASE}/vision-model", json={"model_name": "x" * 128})
+
+    assert response.status_code == 200
+    assert response.json()["model_name"] == "x" * 128
+
+
+def test_vision_model_is_stored_stripped(client):
+    http, make, _ = client
 
     body = http.put(f"{BASE}/vision-model", json={"model_name": " some/vision-model "}).json()
 
-    assert body["model_name"] == " some/vision-model "
+    assert body["model_name"] == "some/vision-model"
+    with make() as db:
+        assert db.get(AIModelSetting, model_config_service.VISION_MODEL_KEY).model_name == "some/vision-model"
+
+
+@pytest.mark.parametrize("value", ["", "   "])
+def test_blank_vision_model_is_422(client, value):
+    http, make, _ = client
+
+    assert http.put(f"{BASE}/vision-model", json={"model_name": value}).status_code == 422
+    with make() as db:
+        assert db.get(AIModelSetting, model_config_service.VISION_MODEL_KEY) is None

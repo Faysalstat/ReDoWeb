@@ -61,7 +61,7 @@ def _assert_no_text(caplog, *texts):
 def _new_site(env, monkeypatch, **answers):
     env.project.kind = "new"
     monkeypatch.setattr(
-        tasks_images, "_load_draft", lambda db, project: types.SimpleNamespace(answers=answers)
+        tasks_images.draft_service, "load_project_draft", lambda db, project: types.SimpleNamespace(answers=answers)
     )
 
 

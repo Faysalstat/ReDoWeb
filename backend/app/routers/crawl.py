@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 from ..crawler.errors import CrawlError, CrawlRejected
 from ..db.session import get_db
 from ..models import Asset, CrawlPage, CrawlSnapshot, Project, SubmissionLog
+from ..rate_limit import client_ip as request_client_ip
 from ..schemas.crawl import CrawlRequest, CrawlResponse
 from ..services.crawl_service import run_crawl
 
@@ -13,7 +14,9 @@ router = APIRouter(prefix="/api/v1", tags=["crawl"])
 
 @router.post("/crawl", response_model=CrawlResponse)
 def submit_crawl(payload: CrawlRequest, request: Request, db: Session = Depends(get_db)) -> CrawlResponse:
-    client_ip = request.client.host if request.client else None
+    # Same trusted-proxy rule as the rate limiter; request.client.host with
+    # the default config.
+    client_ip = request_client_ip(request)
 
     project = Project(
         source_url=str(payload.url),

@@ -320,3 +320,24 @@ def test_existing_admin_project_detail_schema_is_unchanged():
         "blueprint", "generation_jobs", "paid_tiers", "deleted_at", "deleted_by_email", "deletion_reason",
         "previews_expired_at", "brand_logo_path", "brand_hero_path", "brand_assets_later",
     }
+
+
+def test_admin_sees_which_section_slots_were_auto_applied(env, client):
+    """T9.3a: `applied_slot` from the section row; null for unplaced and for logo / hero."""
+    env.project.kind = "new"
+    folder = env.root / "brand_candidates" / "pro" / "1"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "section-a.png").write_bytes(_png())
+    (folder / "section-b.png").write_bytes(_png())
+    _add_row(env, run_number=1, role="logo")
+    _add_row(env, run_number=1, role="section", candidates=[
+        {"id": "r1-section-a", "path": "brand_candidates/pro/1/section-a.png", "passed": True, "qc": {},
+         "applied_slot": 2},
+        {"id": "r1-section-b", "path": "brand_candidates/pro/1/section-b.png", "passed": True, "qc": {}},
+    ])
+
+    [tier] = client.get(BASE).json()["tiers"]
+    by_id = {c["candidate_id"]: c for c in tier["runs"][0]["candidates"]}
+    assert by_id["r1-section-a"]["applied_slot"] == 2
+    assert by_id["r1-section-b"]["applied_slot"] is None
+    assert by_id["r1-logo-a"]["applied_slot"] is None

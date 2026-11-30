@@ -166,6 +166,12 @@ def test_checklist_without_placeholders_says_nothing_to_replace():
     assert "Nothing to replace" in new_site_zip.render_checklist(bp)
 
 
+def test_checklist_without_a_blueprint_says_it_could_not_be_generated():
+    text = new_site_zip.render_checklist(None)
+    assert "could not be generated" in text
+    assert "Nothing to replace" not in text
+
+
 def test_brand_files_are_decodable_pngs_with_expected_modes_and_sizes(storage):
     _project(storage)
     archive = _zip(storage)

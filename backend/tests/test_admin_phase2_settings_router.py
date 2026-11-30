@@ -211,3 +211,72 @@ def test_existing_cost_gate_responses_unchanged(client, path):
     assert put_body["value"] == 1.5
     assert get_body["is_default"] is True
     assert put_body["is_default"] is False
+
+
+# --- Older cost-gate PUTs: NaN/Infinity (T9.3a) ------------------------------
+
+OLD_PATHS = ["/api/v1/admin/cost-gate/threshold", "/api/v1/admin/cost-gate/usd-per-credit"]
+
+
+@pytest.mark.parametrize("path", OLD_PATHS)
+@pytest.mark.parametrize(
+    "raw", [b'{"value": NaN}', b'{"value": Infinity}', b'{"value": -Infinity}', b'{"value": 1e400}']
+)
+def test_old_cost_gate_puts_reject_non_finite_with_422(client, path, raw):
+    http, make, _ = client
+
+    response = http.put(path, content=raw, headers={"Content-Type": "application/json"})
+
+    assert response.status_code == 422
+    with make() as db:
+        assert db.query(CostSetting).count() == 0
+
+
+@pytest.mark.parametrize("path", OLD_PATHS)
+@pytest.mark.parametrize("payload", [{}, {"value": "abc"}, {"value": None}])
+def test_old_cost_gate_puts_still_reject_invalid_values(client, path, payload):
+    http, make, _ = client
+
+    assert http.put(path, json=payload).status_code == 422
+    with make() as db:
+        assert db.query(CostSetting).count() == 0
+
+
+@pytest.mark.parametrize("path", OLD_PATHS)
+@pytest.mark.parametrize("payload, stored", [({"value": 2}, 2.0), ({"value": 0.25}, 0.25), ({"value": "3.5"}, 3.5)])
+def test_old_cost_gate_puts_accept_valid_values_as_before(client, path, payload, stored):
+    http, _, admin_id = client
+
+    response = http.put(path, json=payload)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["value"] == stored
+    assert body["is_default"] is False
+    assert body["updated_by_admin_id"] == str(admin_id)
+    assert http.get(path).json()["value"] == stored
+
+
+# --- Phase 2 settings PUT: a failure partway through writes nothing (T9.3a) ---
+
+
+def test_failure_partway_through_the_write_loop_commits_nothing(client, monkeypatch):
+    http, make, _ = client
+    real_set = cost_settings_service.set_phase2_setting
+    calls = []
+
+    def flaky_set(key, value, admin_id, db=None):
+        calls.append(key)
+        if len(calls) == 2:
+            raise RuntimeError("db write failed")
+        return real_set(key, value, admin_id, db)
+
+    monkeypatch.setattr(cost_settings_service, "set_phase2_setting", flaky_set)
+    no_raise = TestClient(app, raise_server_exceptions=False)
+
+    response = no_raise.put(URL, json={"image_regen_credits": 4, "draft_expiry_days": 10, "section_image_count": 2})
+
+    assert response.status_code == 500
+    assert len(calls) == 2
+    with make() as db:
+        assert db.query(CostSetting).count() == 0

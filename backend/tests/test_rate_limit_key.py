@@ -6,6 +6,7 @@ entry trusted_proxy_hops places from the right, so client-written entries
 never change the key. Defaults = the TCP peer, as before.
 """
 
+import uuid
 from types import SimpleNamespace
 
 import pytest
@@ -180,3 +181,73 @@ def test_real_settings_are_read(monkeypatch):
     finally:
         monkeypatch.delenv("REDOWEBS_TRUSTED_PROXY_HOPS")
         get_settings.cache_clear()
+
+
+# --- POST /crawl records the same client IP (T9.3a, from the T9.1a review) ---
+
+
+class _CrawlSession:
+    def __init__(self):
+        self.added: list = []
+
+    def add(self, obj):
+        self.added.append(obj)
+
+    def flush(self):
+        for obj in self.added:
+            if getattr(obj, "id", "") is None:
+                obj.id = uuid.uuid4()
+
+    def commit(self):
+        pass
+
+
+def _post_crawl(monkeypatch, peer_headers: dict) -> _CrawlSession:
+    from app.crawler.errors import CrawlError
+    from app.db.session import get_db
+    from app.main import app
+    from app.models import Project, SubmissionLog
+    from app.routers import crawl as crawl_router
+
+    session = _CrawlSession()
+
+    def fail_crawl(project_id, url):
+        raise CrawlError("stop here")
+
+    monkeypatch.setattr(crawl_router, "run_crawl", fail_crawl)
+
+    def _get_db():
+        yield session
+
+    app.dependency_overrides[get_db] = _get_db
+    try:
+        response = TestClient(app, client=(CLIENT if not peer_headers else PROXY, 5000)).post(
+            "/api/v1/crawl", json={"url": "https://example.com/", "tos_accepted": True}, headers=peer_headers
+        )
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+    assert response.status_code == 422
+    session.project = next(obj for obj in session.added if isinstance(obj, Project))
+    session.log = next(obj for obj in session.added if isinstance(obj, SubmissionLog))
+    return session
+
+
+def test_crawl_records_the_peer_ip_by_default(monkeypatch, proxy_settings):
+    proxy_settings(hops=0)
+    session = _post_crawl(monkeypatch, {})
+    assert session.project.submitted_ip == CLIENT
+    assert session.log.ip == CLIENT
+
+
+def test_crawl_ignores_forwarded_for_by_default(monkeypatch, proxy_settings):
+    proxy_settings(hops=0)
+    session = _post_crawl(monkeypatch, {"X-Forwarded-For": "1.2.3.4"})
+    assert session.project.submitted_ip == PROXY
+    assert session.log.ip == PROXY
+
+
+def test_crawl_uses_the_trusted_client_ip_behind_a_proxy(monkeypatch, proxy_settings):
+    proxy_settings(hops=1)
+    session = _post_crawl(monkeypatch, {"X-Forwarded-For": CLIENT})
+    assert session.project.submitted_ip == CLIENT
+    assert session.log.ip == CLIENT

@@ -33,7 +33,7 @@ from ..schemas.brand_images import (
     BrandImageSelectRequest,
     BrandImagesResponse,
 )
-from ..services import brand_images_service, image_credit_service, tier_actions_service
+from ..services import brand_images_service, brand_swap_service, image_credit_service, tier_actions_service
 from ..services.brand_swap_service import SWAP_ROLES, BrandSwapError
 from ..services.draft_service import IMAGE_SUFFIXES
 from ..services.wallet_service import InsufficientCreditsError, get_or_create_wallet
@@ -72,6 +72,19 @@ def _image_url(project_id, tier: str, candidate_id: str) -> str:
     return f"/api/v1/projects/{project_id}/tiers/{tier}/brand-images/{candidate_id}"
 
 
+def _original_file(project: Project, tier: str, role: str, selection) -> Path | None:
+    try:
+        return brand_swap_service.original_image_file(_project_root(project), tier, role, selection)
+    except BrandSwapError:
+        return None
+
+
+def _original_url(project: Project, tier: str, role: str, selection) -> str | None:
+    if _original_file(project, tier, role, selection) is None:
+        return None
+    return f"/api/v1/projects/{project.id}/tiers/{tier}/brand-images/original/{role}"
+
+
 def _runs(project: Project, tier: str, batches) -> list[BrandImageRun]:
     by_run: dict[int, list] = {}
     for batch in batches:
@@ -104,6 +117,12 @@ def _runs(project: Project, tier: str, batches) -> list[BrandImageRun]:
                 created_at=min((r.created_at for r in rows if r.created_at is not None), default=None),
                 finished_at=max(finished) if len(finished) == len(rows) else None,
                 candidates=candidates,
+                sections_applied=any(
+                    isinstance(c, dict) and c.get("applied_slot")
+                    for r in rows
+                    if r.role == "section"
+                    for c in r.candidates or []
+                ),
             )
         )
     return runs
@@ -135,6 +154,7 @@ def _response(db: Session, project: Project, tier: str) -> BrandImagesResponse:
                 version=(row.version or 0) if row else 0,
                 applied_at=row.applied_at if row else None,
                 dirs=((row.details or {}).get("dirs") or {}) if row else {},
+                original_image_url=_original_url(project, tier, role, row),
             )
             for role in SWAP_ROLES
             for row in [selections.get(role)]
@@ -260,6 +280,39 @@ def select_brand_image(
                    "tier": tier, "role": payload.role, **applied},
         )
     return _response(db, project, tier)
+
+
+@router.get("/projects/{project_id}/tiers/{tier}/brand-images/original/{role}")
+@limiter.limit(get_settings().rate_limit_image_serve, key_func=user_or_ip)
+def serve_original_brand_image(
+    project_id: str,
+    tier: str,
+    role: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> FileResponse:
+    """The tier's Original logo / hero (the image the design had before any
+    switch), owner only, for the "Original" thumbnail. 404 when there is
+    none. The file is found from the selection row / blueprint on the
+    server, never from a client path."""
+    project = _owned_purchased_project(db, project_id, tier, current_user)
+    if role not in SWAP_ROLES:
+        raise HTTPException(status_code=404, detail=NOT_FOUND_DETAIL)
+    path = _original_file(project, tier, role, brand_images_service.tier_selections(db, project.id, tier).get(role))
+    media_type = IMAGE_SUFFIXES.get(path.suffix.lower()) if path is not None else None
+    if media_type is None:
+        raise HTTPException(status_code=404, detail=NOT_FOUND_DETAIL)
+    return FileResponse(
+        path,
+        media_type=media_type,
+        headers={
+            "Cache-Control": "private, max-age=300",
+            "X-Content-Type-Options": "nosniff",
+            # A redesign's original may be a crawled file: never let it run.
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+        },
+    )
 
 
 @router.get("/projects/{project_id}/tiers/{tier}/brand-images/{candidate_id}")

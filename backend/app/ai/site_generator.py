@@ -378,7 +378,7 @@ def _page_output_filename(index: int, page_url: str) -> str:
     "services-web.html"). Only [a-z0-9-] ever reaches the filename, so a
     hostile crawled URL can't produce a path-traversal or odd filename;
     falls back to "page-{N}.html" when the path yields no usable slug.
-    Collisions between pages are resolved by _page_output_filenames."""
+    Collisions between pages are resolved by page_output_filenames."""
     if index == 0:
         return "index.html"
     try:
@@ -392,7 +392,7 @@ def _page_output_filename(index: int, page_url: str) -> str:
     return f"{slug}.html"
 
 
-def _page_output_filenames(page_urls: list[str]) -> list[str]:
+def page_output_filenames(page_urls: list[str]) -> list[str]:
     """_page_output_filename for every page, with collisions (two crawled
     URLs slugging to the same name) disambiguated by a -2/-3 suffix in crawl
     order."""
@@ -409,6 +409,10 @@ def _page_output_filenames(page_urls: list[str]) -> list[str]:
         used.add(name)
         names.append(name)
     return names
+
+
+# Old private name, kept for existing callers and tests.
+_page_output_filenames = page_output_filenames
 
 
 def _build_full_site_batch_message(
@@ -553,7 +557,7 @@ def generate_full_site(
     system_prompt = template_path.read_text(encoding="utf-8") + constraints
     strategy_used = template_path.name
 
-    page_filenames = _page_output_filenames([page.page_url for page in blueprint.pages])
+    page_filenames = page_output_filenames([page.page_url for page in blueprint.pages])
     filename_map = "\n".join(
         f"- {page.page_url} -> {filename}" for page, filename in zip(blueprint.pages, page_filenames)
     )
