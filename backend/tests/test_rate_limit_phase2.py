@@ -136,6 +136,8 @@ def test_new_routes_use_user_or_ip_and_existing_routes_keep_the_ip_key():
         brand_images_router.start_brand_image_run,
         brand_images_router.select_brand_image,
         brand_images_router.serve_brand_image,
+        brand_images_router.get_logo_brief,
+        brand_images_router.put_logo_brief,
         drafts_router.patch_draft,
         drafts_router.serve_draft_image,
     ):
@@ -198,6 +200,9 @@ ROUTES = [
     ("get", f"{BASE}/logo1a", None, 240),
     ("get", f"/api/v1/drafts/{DRAFT}/images/abc", None, 240),
     ("patch", f"/api/v1/drafts/{DRAFT}", {"answers": {}}, 60),
+    # T10.2: the logo brief uses the select limit on both methods.
+    ("get", f"/api/v1/projects/{PROJECT}/logo-brief", None, 60),
+    ("put", f"/api/v1/projects/{PROJECT}/logo-brief", {"brand_name": "Acme"}, 60),
 ]
 
 

@@ -32,8 +32,16 @@ from ..schemas.brand_images import (
     BrandImageSelectionState,
     BrandImageSelectRequest,
     BrandImagesResponse,
+    LogoBriefRequest,
+    LogoBriefResponse,
 )
-from ..services import brand_images_service, brand_swap_service, image_credit_service, tier_actions_service
+from ..services import (
+    brand_brief_service,
+    brand_images_service,
+    brand_swap_service,
+    image_credit_service,
+    tier_actions_service,
+)
 from ..services.brand_swap_service import SWAP_ROLES, BrandSwapError
 from ..services.draft_service import IMAGE_SUFFIXES
 from ..services.wallet_service import InsufficientCreditsError, get_or_create_wallet
@@ -61,6 +69,20 @@ def _owned_purchased_project(db: Session, project_id: str, tier: str, user: User
         raise HTTPException(status_code=404, detail=f"No project found for id {project_id}")
     _require_active_tier(tier)
     _require_purchased(db, project, tier)
+    return project
+
+
+def _owned_project_with_a_purchase(db: Session, project_id: str, user: User) -> Project:
+    """The logo brief is per project: owner + not deleted (404), and any
+    tier of it bought (403, same detail as the per-tier actions)."""
+    try:
+        project = _fetch_project(db, uuid.UUID(project_id))
+    except ValueError:
+        project = None
+    if project is None or project.user_id != user.id or project.deleted_at is not None:
+        raise HTTPException(status_code=404, detail=f"No project found for id {project_id}")
+    if not tier_actions_service.is_any_tier_purchased(db, project):
+        raise HTTPException(status_code=403, detail=NOT_PURCHASED_DETAIL)
     return project
 
 
@@ -280,6 +302,51 @@ def select_brand_image(
                    "tier": tier, "role": payload.role, **applied},
         )
     return _response(db, project, tier)
+
+
+def _logo_brief_response(state: brand_brief_service.LogoBriefState) -> LogoBriefResponse:
+    return LogoBriefResponse(
+        brand_name=state.brand_name,
+        logo_idea=state.logo_idea,
+        saved=state.saved,
+        suggested_brand_name=state.suggested_brand_name,
+        suggested_logo_idea=state.suggested_logo_idea,
+    )
+
+
+# Both logo-brief routes use the select limit (60/minute): the panel reads
+# the brief once when it opens and saves it before a run, so the serve
+# limit (sized for many thumbnails per page) would be needlessly loose.
+@router.get("/projects/{project_id}/logo-brief", response_model=LogoBriefResponse)
+@limiter.limit(get_settings().rate_limit_image_select, key_func=user_or_ip)
+def get_logo_brief(
+    project_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> LogoBriefResponse:
+    """The project's logo brief (PRD-phase2 R3 FR-P2-56): the saved brand
+    name and logo idea, or the blueprint pre-fill when nothing is saved
+    (`saved: false`), plus the suggestions. Needs any purchased tier."""
+    project = _owned_project_with_a_purchase(db, project_id, current_user)
+    return _logo_brief_response(brand_brief_service.get_brief(db, project))
+
+
+@router.put("/projects/{project_id}/logo-brief", response_model=LogoBriefResponse)
+@limiter.limit(get_settings().rate_limit_image_select, key_func=user_or_ip)
+def put_logo_brief(
+    project_id: str,
+    payload: LogoBriefRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> LogoBriefResponse:
+    """Saves the logo brief (free, repeatable). The body is cleaned and
+    length-checked by LogoBriefRequest (422); moderation runs at generation
+    time, not here."""
+    project = _owned_project_with_a_purchase(db, project_id, current_user)
+    brand_brief_service.save_brief(db, project, current_user, payload.brand_name, payload.logo_idea)
+    return _logo_brief_response(brand_brief_service.get_brief(db, project))
 
 
 @router.get("/projects/{project_id}/tiers/{tier}/brand-images/original/{role}")

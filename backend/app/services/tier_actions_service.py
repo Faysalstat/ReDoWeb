@@ -157,6 +157,19 @@ def is_purchased(db: Session, project: Project, tier: str) -> bool:
     return db.query(CreditTransaction.id).filter(CreditTransaction.idempotency_key == key).first() is not None
 
 
+def is_any_tier_purchased(db: Session, project: Project) -> bool:
+    """Any tier of the project bought (same download_spend key shape as
+    is_purchased, any tier suffix). Used by the per-project logo brief
+    (PRD-phase2 R3 FR-P2-56), which isn't tied to one tier."""
+    prefix = wallet_service.download_spend_key(project.id, "")
+    return (
+        db.query(CreditTransaction.id)
+        .filter(CreditTransaction.idempotency_key.startswith(prefix, autoescape=True))
+        .first()
+        is not None
+    )
+
+
 def brand_images_status(rows) -> ActionStatus:
     """Generate logo & hero (PRD R2 FR-P2-46): the state of the newest run,
     given that run's image_batches rows. No rows -> none; a queued/running

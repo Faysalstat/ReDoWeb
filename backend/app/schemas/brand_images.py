@@ -4,7 +4,7 @@ routers/brand_images.py)."""
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 
 
 class BrandImageCandidate(BaseModel):
@@ -75,3 +75,37 @@ class BrandImageRunStartResponse(BaseModel):
 
     run_number: int
     quoted_credits: int
+
+
+class LogoBriefRequest(BaseModel):
+    """PUT /projects/{id}/logo-brief (PRD-phase2 R3 FR-P2-56). Both fields
+    are cleaned (brand_brief_service.clean_*) and the caps checked on the
+    cleaned text: brand name 1-80 characters, logo idea up to 300 (empty ->
+    null). The raw max_length only bounds the request size."""
+
+    brand_name: str = Field(max_length=2000)
+    logo_idea: str | None = Field(default=None, max_length=4000)
+
+    @field_validator("brand_name")
+    @classmethod
+    def _brand_name(cls, value: str) -> str:
+        from ..services.brand_brief_service import clean_brand_name
+
+        return clean_brand_name(value)
+
+    @field_validator("logo_idea")
+    @classmethod
+    def _logo_idea(cls, value: str | None) -> str | None:
+        from ..services.brand_brief_service import clean_logo_idea
+
+        return clean_logo_idea(value)
+
+
+class LogoBriefResponse(BaseModel):
+    brand_name: str
+    logo_idea: str | None = None
+    # False while nothing is saved: brand_name / logo_idea are then the
+    # blueprint pre-fill (the same as the suggestions).
+    saved: bool
+    suggested_brand_name: str
+    suggested_logo_idea: str | None = None
