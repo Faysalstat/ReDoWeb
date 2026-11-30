@@ -3,7 +3,7 @@
 **Design a new website + AI logo/hero image agent**
 
 - Status: **in progress** (build status: [phase2-workflow.md](phase2-workflow.md))
-- Written: 2026-11-26, from a requirements interview (2026-11-22) and a code-compatibility review (2026-11-24). **Revised 2026-11-28 (R2, below): AI images move to after purchase. Revised 2026-11-30 (R3): editable logo brief, exact brand name added by code, hero off by default.**
+- Written: 2026-11-26, from a requirements interview (2026-11-22) and a code-compatibility review (2026-11-24). **Revised 2026-11-28 (R2, below): AI images move to after purchase. Revised 2026-11-30 (R3): editable logo brief, exact brand name added by code, hero off by default. R4: SVG logo engine adapted from an MIT skill, image model as fallback.**
 - Relationship to v1: this PRD *adds to* [PRD.md](PRD.md). Everything in PRD.md and in CLAUDE.md's "Settled decisions" still applies unless a section below names a change explicitly. Section 10 lists what must not break.
 
 ---
@@ -73,6 +73,40 @@
   - Purchased tiers are never cleaned up, so candidates stay. `plan_project_cleanup` doesn't touch them.
   - An admin project deletion removes them with the rest of the folder.
   - Candidate images are served through an owner-checked route, never through `/preview`.
+
+---
+
+## R4 — Revision 2026-11-30: SVG logo engine (adapted from an MIT skill)
+
+**Decision (user, 2026-11-30).** Logos are designed as **vector SVG written by a text model**, following the approach of the MIT-licensed `logo-design-skill` (github.com/kaankiziltug/logo-design-skill). The Gemini image path stays as a fallback. R3 still applies: the editable brief, the exact name added by code, logo only, and the hero off by default.
+
+- **FR-P2-60 — Engine setting.** Admin `logo_engine` = `svg` (default) | `image`. The `image` value runs today's image-model logo path unchanged.
+- **FR-P2-61 — Logo model.** Admin `logo_model`, a text model on OpenRouter; the default is a strong coding-capable model. Test runs use `openai/gpt-4o-mini`.
+- **FR-P2-62 — Agent steps per run.** Each step has a capped cost and time.
+  1. **Concepts.** One call returns 8–12 one-sentence concepts built from the brief (brand name, logo idea), the blueprint (category, tone as adjectives, audience, colours) and the skill's design principles. It keeps the 3 most different.
+  2. **Build.** One call per concept returns an SVG symbol: 256×256 viewBox, black first, no `<text>`, 1–2 colours.
+  3. **Sanitise** (FR-P2-63).
+  4. **Audit.** Code checks adapted from the skill's `svg_audit` (forbidden elements, colour count, near-miss angles, tiny details, margins), producing a score and findings.
+  5. **One revision** with the findings.
+  6. **Render** to PNG and run the existing vision QC on the PNG.
+  7. **Build the kit** (FR-P2-64).
+
+  Candidates that fail are dropped, so a run can return fewer than 3. Charging is unchanged.
+- **FR-P2-63 — SVG safety.** Every model-written SVG goes through these steps:
+  - it is parsed with `defusedxml`;
+  - only shape and path elements, groups and plain fills are kept;
+  - scripts, `on*` attributes, external or `href` links, `<image>`, `<text>`, `<foreignObject>`, filters, masks, CSS `url()` and `@import` are dropped;
+  - size and node count are capped.
+
+  **Generated sites use the PNG.** SVG is never served from the app's origin. It only ships inside the ZIP.
+- **FR-P2-64 — Kit by code.**
+  - **Lockup:** the symbol plus the exact brand name, converted to vector paths from the heading font with `fontTools` and the local fonts folder, with a fallback font. It comes in light and dark versions, as both SVG and PNG.
+  - **Variants:** black, white and mono versions, adapted from the skill's `export_variants`.
+  - **Web icon set:** `favicon.ico` 16/32/48, `apple-touch-icon` 180, `icon-192` and `icon-512`, a maskable 512, `site.webmanifest` and a head snippet.
+
+  The site uses the PNG lockup (FR-P2-57/58). The ZIP `brand/` folder gets the SVGs, PNGs and web icons.
+- **FR-P2-65 — Licence.** The adapted skill code and text carry the MIT notice ("Copyright (c) 2026 kaankiziltug") in `backend/app/ai/logo_svg/LICENSE-logo-design-skill`. The skill's reference logo library is **not** included, because those logos are third-party trademarks and are not covered by MIT.
+- **FR-P2-66 — Dependencies.** `resvg-py`, `fontTools` and `defusedxml` are added to `requirements.txt`. All three have prebuilt wheels for Linux x86_64 (Railway's `python:3.12-slim`) and for Windows, so no system libraries or Dockerfile changes are needed. This was checked on 2026-11-30.
 
 ---
 
