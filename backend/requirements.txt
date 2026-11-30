@@ -15,6 +15,10 @@ google-auth>=2.29
 requests>=2.31
 slowapi>=0.1.9
 python-multipart>=0.0.9
+# SVG logo engine (app/ai/logo_svg/); prebuilt wheels for Linux x86_64 and Windows
+resvg-py==0.5.0
+fonttools==4.69.1
+defusedxml==0.7.1
 
 # test dependencies
 pytest>=8.0
