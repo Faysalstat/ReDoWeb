@@ -215,6 +215,9 @@ export interface ProjectListItem {
   tier?: string | null;
   purchased_tiers: string[];
   previews_expired?: boolean;
+  /** Phase 2 (T9.3a): a new site's display name; null for a redesign and
+   * for a new site without a blueprint yet. */
+  site_name?: string | null;
 }
 
 // --- Auth (Google SSO) ---
@@ -436,6 +439,8 @@ export interface BrandImageRun {
   created_at?: string | null;
   finished_at?: string | null;
   candidates: BrandImageCandidate[];
+  /** New sites: this run's section images were placed automatically (T9.3a). */
+  sections_applied?: boolean;
 }
 
 export interface BrandImageSelectionState {
@@ -447,6 +452,10 @@ export interface BrandImageSelectionState {
   applied_at?: string | null;
   /** Per output dir (preview / full / seo): applied | not_used | original. */
   dirs: Record<string, string>;
+  /** Owner-only API path of the tier's Original image for this role (needs
+   * the bearer token: getBrandOriginalBlob()); null when there is none,
+   * e.g. a text wordmark logo (T9.3a). */
+  original_image_url?: string | null;
 }
 
 export interface BrandImagesResponse {

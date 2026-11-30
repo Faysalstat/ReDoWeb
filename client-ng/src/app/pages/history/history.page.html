@@ -49,7 +49,7 @@
           @for (project of projects(); track project.project_id) {
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-xl hover:bg-muted/30 transition-colors">
               <div class="flex-1 min-w-0">
-                <p class="font-medium text-sm truncate" [title]="project.source_url">{{ project.source_url }}</p>
+                <p class="font-medium text-sm truncate" [title]="project.source_url">{{ displayName(project) }}</p>
                 <div class="flex flex-wrap items-center gap-2 mt-1">
                   <app-status-pill [status]="project.status" [kind]="project.kind" />
                   @if (project.purchased_tiers.length > 0) {
@@ -133,7 +133,7 @@
     <h2 id="expired-dialog-title" class="text-xl font-bold mb-2">This preview has expired</h2>
     <p class="text-muted-foreground text-sm leading-relaxed mb-3">
       We keep previews of designs that weren't bought for a limited time, then remove them to save space. The {{ expiredProject()?.kind === 'new' ? 'designs' : 'redesigns' }} for
-      <strong class="text-foreground break-all">{{ expiredProject()?.source_url }}</strong>
+      <strong class="text-foreground break-all">{{ expiredProject()?.kind === 'new' && expiredProject()?.site_name ? expiredProject()?.site_name : expiredProject()?.source_url }}</strong>
       are no longer available, so they can't be viewed or bought.
     </p>
     <p class="text-muted-foreground text-sm mb-6">{{ expiredProject()?.kind === 'new' ? 'Use "Design a new website" again to get fresh designs.' : 'Submit the site again to get fresh redesigns.' }}</p>

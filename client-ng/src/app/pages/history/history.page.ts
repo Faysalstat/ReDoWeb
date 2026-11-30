@@ -76,6 +76,12 @@ export default class HistoryPage implements OnInit {
     }
   }
 
+  /** A new site's name when it has one (T9.3a `site_name`), else the
+   * existing display (`source_url`, a domain or label). */
+  displayName(project: ProjectListItem): string {
+    return project.kind === 'new' && project.site_name ? project.site_name : project.source_url;
+  }
+
   /** "Premium, Pro" -- only shown when more than one tier is paid for. */
   paidLabels(tiers: string[]): string {
     return tiers.map(tierLabel).join(', ');

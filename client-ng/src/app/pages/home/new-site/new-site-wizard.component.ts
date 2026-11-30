@@ -449,7 +449,9 @@ export class NewSiteWizardComponent implements OnInit, OnDestroy {
           clearMirror(draftId);
           this.wallet.refresh();
           rememberLastProjectId(res.project_id);
-          this.router.navigate(['/projects', res.project_id]);
+          // The project page uses this until its first status poll returns,
+          // so it never flashes the redesign wording.
+          this.router.navigate(['/projects', res.project_id], { state: { kind: 'new' } });
         },
         error: (err: HttpErrorResponse) => {
           this.submitting.set(false);
@@ -476,7 +478,7 @@ export class NewSiteWizardComponent implements OnInit, OnDestroy {
           next: (draft) => {
             if (draft.submitted_project_id) {
               clearMirror(draftId);
-              this.router.navigate(['/projects', draft.submitted_project_id]);
+              this.router.navigate(['/projects', draft.submitted_project_id], { state: { kind: 'new' } });
             } else {
               this.load();
             }

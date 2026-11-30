@@ -1,4 +1,5 @@
 import { DatePipe } from '@angular/common';
+import { HttpErrorResponse } from '@angular/common/http';
 import { Component, OnInit, computed, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 
@@ -22,12 +23,33 @@ interface Phase2NumericField {
   integer: boolean;
 }
 
+/** A failed save's message: the server's 422 `detail` (a string, or
+ * pydantic's list of `{loc, msg}`) when there is one, else `fallback`. */
+function saveErrorMessage(err: unknown, fallback: string): string {
+  if (!(err instanceof HttpErrorResponse) || err.status !== 422) return fallback;
+  const detail: unknown = err.error?.detail;
+  if (typeof detail === 'string' && detail.trim()) return `${fallback} ${detail}`;
+  if (Array.isArray(detail)) {
+    const parts = detail
+      .map((d) => {
+        if (!d || typeof d !== 'object') return '';
+        const msg = typeof d.msg === 'string' ? d.msg : '';
+        const loc = Array.isArray(d.loc) ? d.loc.filter((p: unknown) => p !== 'body').join('.') : '';
+        return loc && msg ? `${loc}: ${msg}` : msg;
+      })
+      .filter(Boolean);
+    if (parts.length) return `${fallback} ${parts.join('; ')}`;
+  }
+  return fallback;
+}
+
 /** Limits match backend/app/schemas/admin/cost_gate_config.py
- * (PHASE2_INT_LIMITS, IMAGE_COST_ESTIMATE_USD_MAX). */
+ * (PHASE2_INT_LIMITS, IMAGE_COST_ESTIMATE_USD_MAX).
+ * `image_free_batches_per_day` is left out on purpose: R2 removed free
+ * batches, so the setting is unused (the backend still returns it). */
 const PHASE2_NUMERIC_FIELDS: Phase2NumericField[] = [
   { key: 'new_site_generation_credits', label: 'New-site generation (credits)', help: 'Charged when a new-site draft is submitted.', min: 0, max: 1000, step: 1, integer: true },
   { key: 'image_regen_credits', label: 'Image regeneration (credits per batch)', help: 'Charged for each paid image batch.', min: 0, max: 1000, step: 1, integer: true },
-  { key: 'image_free_batches_per_day', label: 'Free image batches per day', help: 'Per user. 0 makes every batch paid.', min: 0, max: 100, step: 1, integer: true },
   { key: 'image_qc_min_score', label: 'Image QC minimum score (1-5)', help: 'Lowest QC score a candidate image needs to pass.', min: 1, max: 5, step: 1, integer: true },
   { key: 'section_image_count', label: 'Section images per new site', help: '0 turns section images off.', min: 0, max: 6, step: 1, integer: true },
   { key: 'draft_expiry_days', label: 'Draft expiry (days)', help: 'Unsubmitted drafts expire after this many days.', min: 1, max: 90, step: 1, integer: true },
@@ -94,9 +116,9 @@ export class AdminCostGateComponent implements OnInit {
         this.threshold.set(res);
         this.savedMessage.set('Saved alert threshold.');
       },
-      error: () => {
+      error: (err) => {
         this.savingThreshold.set(false);
-        this.errorMessage.set('Failed to save alert threshold.');
+        this.errorMessage.set(saveErrorMessage(err, 'Failed to save alert threshold.'));
       },
     });
   }
@@ -116,9 +138,9 @@ export class AdminCostGateComponent implements OnInit {
         this.usdPerCredit.set(res);
         this.savedMessage.set('Saved USD-per-credit rate.');
       },
-      error: () => {
+      error: (err) => {
         this.savingRate.set(false);
-        this.errorMessage.set('Failed to save USD-per-credit rate.');
+        this.errorMessage.set(saveErrorMessage(err, 'Failed to save USD-per-credit rate.'));
       },
     });
   }
@@ -156,9 +178,9 @@ export class AdminCostGateComponent implements OnInit {
         this.applyPhase2(res);
         this.savedMessage.set('Saved new-site & image settings.');
       },
-      error: () => {
+      error: (err) => {
         this.savingPhase2.set(false);
-        this.errorMessage.set('Failed to save new-site & image settings.');
+        this.errorMessage.set(saveErrorMessage(err, 'Failed to save new-site & image settings.'));
       },
     });
   }

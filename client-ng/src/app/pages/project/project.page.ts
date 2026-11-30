@@ -41,6 +41,7 @@ import {
   InsufficientCreditsDetail,
   JobProgress,
   ProjectGenerationSummary,
+  ProjectKind,
   ProjectStatusResponse,
   ProjectTierActions,
   TierActionStatus,
@@ -135,6 +136,9 @@ export default class ProjectPage implements OnInit, OnDestroy {
   readonly stage = signal<Stage>('crawling');
   readonly errorMessage = signal('');
   readonly status = signal<ProjectStatusResponse | null>(null);
+  /** `kind` from the wizard's router state (T9.3b), only used until the
+   * first status poll returns. Null for every other way in. */
+  private kindHint: ProjectKind | null = null;
   /** Authed preview URL per tier key, fetched once per tier as each one
    * finishes generating and cached here so switching tabs doesn't re-mint a
    * token every click. */
@@ -161,7 +165,14 @@ export default class ProjectPage implements OnInit, OnDestroy {
   /** Phase 2: a site built from a wizard brief (no crawl). Everything gated
    * on this leaves a redesign's page exactly as it was. */
   isNewSite(): boolean {
-    return this.status()?.kind === 'new';
+    return this.projectKind() === 'new';
+  }
+
+  /** The status response's kind; until the first poll returns, the kind
+   * the wizard passed in router state (null otherwise, i.e. a redesign). */
+  private projectKind(): ProjectKind | null | undefined {
+    const s = this.status();
+    return s ? s.kind : this.kindHint;
   }
 
   /** Progress rows: the redesign's three stages, or for a new site
@@ -217,7 +228,7 @@ export default class ProjectPage implements OnInit, OnDestroy {
   }
 
   private stageOrder(): Stage[] {
-    return stageOrderFor(this.status()?.kind);
+    return stageOrderFor(this.projectKind());
   }
   /** Per-tier Buy state -- 'buying' while POST /purchase is in flight,
    * 'needs-credits' after a 402 (drives the top-up prompt). */
@@ -408,7 +419,7 @@ export default class ProjectPage implements OnInit, OnDestroy {
 
   statusLabelFor(stage: Stage): string {
     const order = this.stageOrder();
-    const kind = this.status()?.kind;
+    const kind = this.projectKind();
     const idx = order.indexOf(stage);
     if (idx < 0) {
       return statusLabel(this.status()?.status ?? '', kind);
@@ -585,6 +596,12 @@ export default class ProjectPage implements OnInit, OnDestroy {
       return;
     }
     rememberLastProjectId(projectId);
+    const navState: unknown = typeof history !== 'undefined' ? history.state : null;
+    if (navState && typeof navState === 'object' && (navState as { kind?: unknown }).kind === 'new') {
+      this.kindHint = 'new';
+      // A new site has no crawl step: start on its first stage.
+      this.stage.set(stageOf('', 'new'));
+    }
     this.pendingAutoDownload = this.route.snapshot.queryParamMap.get('download');
     this.pendingAutoBuy = this.route.snapshot.queryParamMap.get('buy');
     this.api.getTiers().subscribe({

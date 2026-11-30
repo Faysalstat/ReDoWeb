@@ -289,6 +289,14 @@ export class RedoWebsApiService {
     });
   }
 
+  /** The tier's Original logo / hero (owner only, needs the bearer token;
+   * 404 when there is none) -- show it through an object URL. */
+  getBrandOriginalBlob(projectId: string, tier: string, role: BrandImageRole): Observable<Blob> {
+    return this.http.get(`${this.brandImagesUrl(projectId, tier)}/original/${encodeURIComponent(role)}`, {
+      responseType: 'blob',
+    });
+  }
+
   /** Applies a candidate to the tier's pages, or goes back to Original with
    * `null`. Free and repeatable; 409 while a build is still writing. */
   selectBrandImage(

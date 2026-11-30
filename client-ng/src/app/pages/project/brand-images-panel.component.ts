@@ -150,6 +150,10 @@ export class InViewDirective implements OnDestroy {
         <p class="mt-4 text-sm text-muted-foreground" role="alert">{{ loadError() }}</p>
       }
 
+      @if (sectionsApplied()) {
+        <p class="mt-4 text-xs text-muted-foreground">Section images were placed automatically.</p>
+      }
+
       @if (hasResults()) {
         @for (row of roles; track row.role) {
           <div class="mt-4">
@@ -162,10 +166,16 @@ export class InViewDirective implements OnDestroy {
                 [attr.aria-pressed]="isSelected(row.role, null)"
                 [attr.aria-label]="row.label + ': use the original'"
                 [disabled]="selecting() !== null"
+                (appInView)="onOriginalInView(row.role)"
                 (click)="select(row.role, null)"
               >
-                <lucide-icon [img]="icons.ImageIcon" class="w-5 h-5 text-muted-foreground" />
-                Original
+                @if (originalThumbs()[row.role]; as src) {
+                  <img [src]="src" alt="" class="absolute inset-0 w-full h-full rounded-md" [class]="row.role === 'logo' ? 'object-contain p-1 bg-white' : 'object-cover'" />
+                  <span class="absolute inset-x-0 bottom-0 rounded-b-md bg-background/80 py-0.5 text-[10px] text-center">Original</span>
+                } @else {
+                  <lucide-icon [img]="icons.ImageIcon" class="w-5 h-5 text-muted-foreground" />
+                  Original
+                }
                 @if (selecting() === key(row.role, null)) {
                   <lucide-icon [img]="icons.Loader2" class="absolute top-1 right-1 w-4 h-4 animate-spin text-primary" />
                 } @else if (isSelected(row.role, null)) {
@@ -228,6 +238,11 @@ export class BrandImagesPanelComponent implements OnDestroy {
   readonly selectError = signal<Record<string, string>>({});
   /** candidate_id -> object URL. */
   readonly thumbs = signal<Record<string, string>>({});
+  /** role -> object URL of the tier's Original image. */
+  readonly originalThumbs = signal<Record<string, string>>({});
+
+  /** New sites: a run placed section images into the pages (T9.3a). */
+  readonly sectionsApplied = computed(() => (this.data()?.runs ?? []).some((run) => run.sections_applied === true));
 
   readonly hasResults = computed(() =>
     (this.data()?.runs ?? []).some((run) => run.candidates.some((c) => this.isPickable(c))),
@@ -258,6 +273,9 @@ export class BrandImagesPanelComponent implements OnDestroy {
   private selectSubscription?: Subscription;
   private thumbSubscriptions: Subscription[] = [];
   private requestedThumbs = new Set<string>();
+  /** Roles whose Original button has scrolled into view / been requested. */
+  private originalInView = new Set<BrandImageRole>();
+  private requestedOriginals = new Set<BrandImageRole>();
   private wasActive = false;
 
   constructor(
@@ -390,6 +408,37 @@ export class BrandImagesPanelComponent implements OnDestroy {
     );
   }
 
+  onOriginalInView(role: BrandImageRole): void {
+    this.originalInView.add(role);
+    this.loadOriginal(role);
+  }
+
+  /** Fetches the Original thumbnail once it's in view and there is one
+   * (`original_image_url`); not while a run is active, to spare the server
+   * the lookup on every poll. The icon stays as the fallback. */
+  private loadOriginal(role: BrandImageRole): void {
+    const d = this.data();
+    if (!d || d.run_active || !this.originalInView.has(role) || this.requestedOriginals.has(role)) {
+      return;
+    }
+    if (!d.selections.find((s) => s.role === role)?.original_image_url) {
+      return;
+    }
+    this.requestedOriginals.add(role);
+    this.thumbSubscriptions.push(
+      this.api.getBrandOriginalBlob(this.projectId(), this.tier(), role).subscribe({
+        next: (blob) => {
+          const previous = this.originalThumbs()[role];
+          if (previous) {
+            URL.revokeObjectURL(previous);
+          }
+          this.originalThumbs.set({ ...this.originalThumbs(), [role]: URL.createObjectURL(blob) });
+        },
+        error: () => this.requestedOriginals.delete(role),
+      }),
+    );
+  }
+
   /** GET until the run is no longer active (once when nothing runs).
    * Transient failures (offline, 5xx, 429) are retried with a short
    * backoff while "Reconnecting…" shows; it gives up after
@@ -439,6 +488,8 @@ export class BrandImagesPanelComponent implements OnDestroy {
       this.wasActive = true;
       return;
     }
+    // Originals that came into view while a run was active.
+    this.originalInView.forEach((role) => this.loadOriginal(role));
     if (this.wasActive) {
       this.wasActive = false;
       // A paid run is charged when it settles.
@@ -466,6 +517,12 @@ export class BrandImagesPanelComponent implements OnDestroy {
     }
     this.thumbs.set({});
     this.requestedThumbs.clear();
+    for (const url of Object.values(this.originalThumbs())) {
+      URL.revokeObjectURL(url);
+    }
+    this.originalThumbs.set({});
+    this.originalInView.clear();
+    this.requestedOriginals.clear();
     this.data.set(null);
     this.loadError.set('');
     this.reconnecting.set(false);
