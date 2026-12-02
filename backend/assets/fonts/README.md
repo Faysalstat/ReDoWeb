@@ -69,3 +69,19 @@ Space Grotesk, Fraunces, DM Serif Display.
 
 The Docker image copies this folder (`COPY assets ./assets` in
 `backend/Dockerfile`), so fonts added here also work in deployment.
+
+## Logo trial
+
+`scripts/logo_trial.py` runs the SVG engine on the 10 made-up briefs in
+`scripts/fixtures/image_trial_briefs.json` to compare logo models. From
+`backend/`:
+
+```
+python -m scripts.logo_trial --models openai/gpt-4o-mini,other/model   # dry run: plan + sample prompts, no calls
+python -m scripts.logo_trial --briefs bakery,plumber --n 1 --run         # real run: costs money
+```
+
+Without `--run` nothing is called and nothing is written. With `--run` the
+report lands in `storage_data/logo_trial/<run-id>/report.html` (plus
+`results.csv`/`.json`). The trial picks a bundled font per style card
+(Inter, Montserrat, Playfair Display, Poppins) so the lockups show them.
