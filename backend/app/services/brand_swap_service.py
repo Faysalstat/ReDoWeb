@@ -14,6 +14,14 @@ Finding the references:
   holds "brand-logo-dark." gets the dark variant, a gradient hero <section>
   gets a background via an injected <style>.
 
+Logo kit (T10.7, FR-P2-57/58/67): a candidate whose record lists PNG
+lockups under `variants` shows the lockup when "Show name in logo" is on
+(the row's logo_show_name; null = logo_display's smart default), in the
+row's logo_theme (auto = from the header background). On a new site the
+lockup then replaces each text wordmark's content (one whole-element edit,
+data-rdw-swap="logo-name"), so the name appears once, in alt. Name off or
+no lockups: the symbol, as before.
+
 Every change is an exact string replacement (a whole start tag, a CSS url()
 token, or "</head>") recorded as [old, new] in a journal at
 brand_swap/{tier}/{role}.json. Original replays the journal backwards, so it
@@ -51,6 +59,7 @@ hold it across an AI call.
 """
 
 import hashlib
+import html as html_lib
 import json
 import logging
 import re
@@ -65,7 +74,7 @@ from sqlalchemy import text
 
 from ..ai import image_postprocess
 from ..ai.site_generator import DARK_LOGO_ROLE, RDW_ATTR, RDW_HERO, RDW_LOGO, rdw_section_anchor
-from . import brand_assets_service
+from . import brand_assets_service, logo_display
 from .download_service import NESTED_OUTPUT_DIRS
 from .new_site_zip import is_new_site
 
@@ -75,6 +84,7 @@ SWAP_ROLES = ("logo", "hero")
 SWAP_DIR = "brand_swap"
 CANDIDATES_DIR = "brand_candidates"
 DARK_STABLE = "brand-logo-dark.png"
+LIGHT_STABLE = "brand-logo-light.png"  # T10.7: a light-background wordmark lockup under a dark header
 _IMAGE_EXTS = {".png": "png", ".jpg": "jpg", ".jpeg": "jpg", ".webp": "webp"}
 _TIER_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 _START_TAG_RE = re.compile(
@@ -84,7 +94,8 @@ _STYLE_BLOCK_RE = re.compile(r"(<style\b[^>]*>)(.*?)(</style\s*>)", re.I | re.S)
 _URL_RE = re.compile(r"url\(\s*(['\"]?)([^'\")]+)\1\s*\)", re.I)
 _DIM_RE = re.compile(r"(?<=\s)(width|height)\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", re.I)
 _SWAP_MARK = "data-rdw-swap"
-_STABLE_NAME_RE = re.compile(r"^brand-(logo|logo-dark|hero)\.(png|jpg|webp)$")
+_STABLE_NAME_RE = re.compile(r"^brand-(logo|logo-dark|logo-light|hero)\.(png|jpg|webp)$")
+_LOCKUP_MARK = "logo-name"
 
 
 class BrandSwapError(ValueError):
@@ -139,6 +150,64 @@ def resolve_candidate_path(project_root: Path, batch, candidate_id: str, *, tier
     if path.suffix.lower() not in _IMAGE_EXTS or not path.is_file():
         raise BrandSwapError("Candidate not found.")
     return path
+
+
+def candidate_variants(batch, candidate_id: str | None) -> dict:
+    """The candidate record's additive kit `variants` (T10.4), {} if none."""
+    candidate = next(
+        (c for c in (getattr(batch, "candidates", None) or []) if isinstance(c, dict) and c.get("id") == candidate_id),
+        None,
+    )
+    variants = candidate.get("variants") if candidate else None
+    return variants if isinstance(variants, dict) else {}
+
+
+def _lockup_files(root: Path, tier: str, variants: dict | None) -> dict[str, bytes] | None:
+    """{"light": png, "dark": png} of the candidate's lockups, or None when
+    either is missing. Each path comes from the row and must resolve inside
+    brand_candidates/{tier}/ and be a PNG (SVG never goes on the site)."""
+    if not variants or not _TIER_RE.match(tier or ""):
+        return None
+    base, out = root / CANDIDATES_DIR / tier, {}
+    for theme in logo_display.THEMES:
+        rel = variants.get(f"lockup_{theme}_png")
+        try:
+            path = _inside(base, root / rel) if isinstance(rel, str) and rel else None
+        except BrandSwapError:
+            path = None
+        if path is None or path.suffix.lower() != ".png" or not path.is_file():
+            return None
+        out[theme] = path.read_bytes()
+    return out
+
+
+def logo_context(project_root: Path, tier: str, selection=None) -> logo_display.LogoContext:
+    """Smart show-name default and Auto theme of the tier's header logo, read
+    from the preview's index.html (logo_display). Read-only, no lock."""
+    root = Path(project_root).resolve()
+    dirs = output_dirs(root, tier)
+    new_site = is_new_site(root)
+    probe = selection if selection is not None else SimpleNamespace(details=None, original_ref=None)
+    orig = _originals(root, "logo", new_site, probe, dirs)[0] if dirs else None
+    return _context(root, dirs, new_site, orig)
+
+
+def _context(root: Path, dirs, new_site: bool, orig: str | None) -> logo_display.LogoContext:
+    if not dirs or not (dirs[0][1] / "index.html").is_file():
+        return logo_display.LogoContext(show_name_default=new_site, theme="light")
+    names = {n for n in (orig, *(f"brand-logo.{e}" for e in set(_IMAGE_EXTS.values()))) if n}
+    site_name = (_blueprint(root).get("meta") or {}).get("site_name")
+    return logo_display.analyse(
+        _read(dirs[0][1] / "index.html"), dirs[0][1], new_site=new_site, logo_names=names,
+        site_name=site_name if isinstance(site_name, str) else "",
+    )
+
+
+def resolve_display(selection, context: logo_display.LogoContext) -> tuple[bool, str]:
+    """(show name, theme) the apply uses: the row's prefs, null/auto -> context."""
+    show = selection.logo_show_name if getattr(selection, "logo_show_name", None) is not None else context.show_name_default
+    theme = getattr(selection, "logo_theme", None)
+    return bool(show), theme if theme in logo_display.THEMES else context.theme
 
 
 # --- text edits -----------------------------------------------------------
@@ -230,6 +299,42 @@ def _wordmark_edits(text: str, stable: str, size: tuple[int, int]) -> list[list[
     return [[t, t + img] for t in sorted(tags) if _has_rdw(t, RDW_LOGO) and _tag_name(t) != "img"]
 
 
+def _wordmark_lockup_edits(
+    text: str, site_dir: Path, stable: str, lockup: dict, sizes: dict[str, tuple[int, int]]
+) -> tuple[list[list[str]], set[str]]:
+    """New site, name shown (FR-P2-58): each text wordmark's content is
+    replaced by the lockup <img> (the name in alt), so the name appears once.
+    The whole element is one journaled edit. Auto theme picks per wordmark
+    (a dark footer gets the dark lockup); an explicit theme applies to all.
+    A wordmark holding a nested same-name tag or an <img> is left alone."""
+    tags = [m for m in _START_TAG_RE.finditer(text) if _has_rdw(m.group(0), RDW_LOGO) and _tag_name(m.group(0)) != "img"]
+    themes = [lockup["theme"]] * len(tags)
+    if tags and not lockup["explicit"]:
+        soup, rules = logo_display.soup_and_rules(text, site_dir)
+        els = [e for e in soup.find_all(attrs={RDW_ATTR: RDW_LOGO}) if e.name != "img"]
+        if len(els) == len(tags):
+            themes = [logo_display.element_theme(e, rules) for e in els]
+    edits: dict[str, str] = {}
+    used: set[str] = set()
+    for m, theme in zip(tags, themes):
+        name = _tag_name(m.group(0))
+        close = re.compile(rf"</{name}\s*>", re.I).search(text, m.end())
+        inner = text[m.end():close.start()] if close else ""
+        if close is None or re.search(rf"<(?:{name}|img)\b", inner, re.I) or text[m.start():close.end()] in edits:
+            continue
+        src = stable if theme == lockup["theme"] else (DARK_STABLE if theme == "dark" else LIGHT_STABLE)
+        alt = re.sub(r"\s+", " ", re.sub(r"<[^>]*>", "", inner)).strip().replace('"', "&quot;")
+        alt = alt or html_lib.escape(lockup["site_name"], quote=True)
+        w, h = sizes[src]
+        img = (
+            f'<img src="images/{src}" alt="{alt}" width="{max(1, round(40 * w / h))}" height="40" '
+            f'style="height:2.5rem;width:auto;max-width:100%;vertical-align:middle" {_SWAP_MARK}="{_LOCKUP_MARK}">'
+        )
+        edits[text[m.start():close.end()]] = m.group(0) + img + close.group(0)
+        used.add(src)
+    return [[o, n] for o, n in edits.items()], used
+
+
 def _hero_style_edit(stable: str) -> str:
     return (
         f'<style {_SWAP_MARK}="hero">[{RDW_ATTR}="{RDW_HERO}"]{{background-image:linear-gradient('
@@ -299,6 +404,8 @@ _MARKED = {
     "logo": re.compile(rf"<img\b[^>]*\s{_SWAP_MARK}=[\"']?logo\b[^>]*>"),
     "hero": re.compile(rf"<style\s{_SWAP_MARK}=[\"']?hero\b.*?</style>", re.S),
 }
+# A wordmark lockup <img> in a re-serialised copy is turned back into its alt text.
+_MARKED_NAME = re.compile(rf"<img\b[^>]*\salt=\"([^\"]*)\"[^>]*\s{_SWAP_MARK}=[\"']?{_LOCKUP_MARK}\b[^>]*>")
 
 
 def _undo(
@@ -321,6 +428,8 @@ def _undo(
                 text = text.replace(new, old)
             for old, new in _plan_text(text, p.suffix.lower() == ".css", reverse, sizes)[0]:
                 text = text.replace(old, new)
+            if role == "logo":
+                text = _MARKED_NAME.sub(lambda m: m.group(1), text)
             text = _MARKED[role].sub("", text)
             if text != original:
                 _write(p, text)
@@ -465,11 +574,17 @@ def _finish(project_root: Path, selection, journal: dict, status: dict, orig, or
     return selection.version
 
 
-def apply_selection(project_root: Path, selection, candidate_path: Path) -> int:
+def apply_selection(project_root: Path, selection, candidate_path: Path, variants: dict | None = None) -> int:
     """Applies the candidate file to every output dir of selection.tier and
     returns the new version. The caller resolves `candidate_path` with
     resolve_candidate_path and sets batch_id/candidate_id. Each apply first
-    undoes the previous one, so switching candidates never stacks edits."""
+    undoes the previous one, so switching candidates never stacks edits.
+
+    `variants` (T10.7): the candidate record's kit. A logo with both PNG
+    lockups shows the lockup when the name is shown (the row's
+    logo_show_name, null = logo_context's smart default), in the row's
+    theme (auto = from the header background); the dark-logo slots get the
+    dark lockup. Name off, or no lockups: the symbol, exactly as before."""
     tier = selection.tier
     root = project_root.resolve()
     candidate_path = _inside(root / CANDIDATES_DIR / (tier if _TIER_RE.match(tier or "") else "_"), candidate_path)
@@ -479,6 +594,15 @@ def apply_selection(project_root: Path, selection, candidate_path: Path) -> int:
     data = candidate_path.read_bytes()
     project_root, dirs, journal, new_site, orig, orig_dark = _prepare(root, selection)
     role = selection.role
+    lockups = _lockup_files(project_root, tier, variants) if role == "logo" else None
+    lockup = None
+    if lockups:
+        show, theme = resolve_display(selection, _context(project_root, dirs, new_site, orig))
+        if show:
+            data, ext = lockups[theme], "png"
+            site_name = (_blueprint(project_root).get("meta") or {}).get("site_name")
+            lockup = {"theme": theme, "explicit": getattr(selection, "logo_theme", None) in logo_display.THEMES,
+                      "site_name": site_name if isinstance(site_name, str) else ""}
     stable = f"brand-{role}.{ext}"
 
     files = {stable: data}
@@ -488,13 +612,15 @@ def apply_selection(project_root: Path, selection, candidate_path: Path) -> int:
     elif role == "logo" and new_site:
         mapping[DARK_STABLE] = DARK_STABLE
     if DARK_STABLE in mapping:
-        files[DARK_STABLE] = _dark_variant(data)
+        files[DARK_STABLE] = lockups["dark"] if lockup else _dark_variant(data)
+    if lockup and new_site:
+        files.update({LIGHT_STABLE: lockups["light"], DARK_STABLE: lockups["dark"]})
     sizes = {name: _size(blob) for name, blob in files.items()}
 
     backup_root = _swap_root(project_root, tier) / "backup"
     status = {}
     try:
-        _apply_dirs(dirs, journal, status, backup_root, new_site, role, stable, files, mapping, sizes)
+        _apply_dirs(dirs, journal, status, backup_root, new_site, role, stable, files, mapping, sizes, lockup)
     finally:
         # Crash-safe: whatever was edited before an exception is journaled
         # (each edit is recorded before it is written), so Original can
@@ -504,14 +630,18 @@ def apply_selection(project_root: Path, selection, candidate_path: Path) -> int:
     return _finish(project_root, selection, journal, status, orig, orig_dark, "brand_swap.applied")
 
 
-def _apply_dirs(dirs, journal, status, backup_root, new_site, role, stable, files, mapping, sizes) -> None:
+def _apply_dirs(dirs, journal, status, backup_root, new_site, role, stable, files, mapping, sizes, lockup=None) -> None:
     for key, d in dirs:
         planned: dict[Path, list[list[str]]] = {}
         used: set[str] = set()
         for p in _site_files(d):
             text = _read(p)
             edits, hits = _plan_text(text, p.suffix.lower() == ".css", mapping, sizes)
-            if new_site and role == "logo" and p.suffix.lower() == ".html":
+            if new_site and role == "logo" and p.suffix.lower() == ".html" and lockup:
+                wordmarks, names = _wordmark_lockup_edits(text, d, stable, lockup, sizes)
+                edits += wordmarks
+                hits |= names
+            elif new_site and role == "logo" and p.suffix.lower() == ".html":
                 wordmarks = _wordmark_edits(text, stable, sizes[stable])
                 edits += wordmarks
                 hits |= {stable} if wordmarks else set()
@@ -608,7 +738,7 @@ def reapply_if_selected(db, project_root: Path, project_id, tier: str) -> list[s
         try:
             batch = db.get(ImageBatch, row.batch_id) if row.batch_id else None
             path = resolve_candidate_path(project_root, batch, row.candidate_id, tier=tier, role=row.role)
-            apply_selection(project_root, row, path)
+            apply_selection(project_root, row, path, candidate_variants(batch, row.candidate_id))
             applied.append(row.role)
         except Exception:
             logger.warning(

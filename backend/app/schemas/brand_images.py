@@ -4,7 +4,7 @@ routers/brand_images.py)."""
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, StrictBool, field_validator
 
 
 class BrandImageCandidate(BaseModel):
@@ -51,6 +51,13 @@ class BrandImageSelectionState(BaseModel):
     original_image_url: str | None = None
 
 
+class LogoDisplayState(BaseModel):
+    show_name: bool | None = None  # null = smart default
+    show_name_default: bool
+    theme: str  # auto | light | dark
+    theme_resolved: str  # light | dark
+
+
 class BrandImagesResponse(BaseModel):
     project_id: str
     tier: str
@@ -62,6 +69,26 @@ class BrandImagesResponse(BaseModel):
     v: int
     selections: list[BrandImageSelectionState]
     runs: list[BrandImageRun]
+    # T10.7 (additive): the logo's "Show name in logo" / Auto-Light-Dark
+    # prefs and what null / auto resolve to for this tier right now.
+    logo_display: LogoDisplayState | None = None
+
+
+class LogoDisplayRequest(BaseModel):
+    """PUT .../brand-images/logo-display. `theme` is checked against
+    LOGO_THEMES here (the column has no DB CHECK)."""
+
+    show_name: StrictBool | None
+    theme: str
+
+    @field_validator("theme")
+    @classmethod
+    def _theme(cls, value: str) -> str:
+        from ..models.brand_image_selection import LOGO_THEMES
+
+        if value not in LOGO_THEMES:
+            raise ValueError(f"theme must be one of {', '.join(LOGO_THEMES)}")
+        return value
 
 
 class BrandImageSelectRequest(BaseModel):

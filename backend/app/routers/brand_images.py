@@ -34,6 +34,8 @@ from ..schemas.brand_images import (
     BrandImagesResponse,
     LogoBriefRequest,
     LogoBriefResponse,
+    LogoDisplayRequest,
+    LogoDisplayState,
 )
 from ..services import (
     brand_brief_service,
@@ -182,6 +184,9 @@ def _response(db: Session, project: Project, tier: str) -> BrandImagesResponse:
             for row in [selections.get(role)]
         ],
         runs=_runs(project, tier, batches),
+        logo_display=LogoDisplayState(
+            **brand_images_service.logo_display_state(_project_root(project), tier, selections.get("logo"))
+        ),
     )
 
 
@@ -301,6 +306,48 @@ def select_brand_image(
             extra={"event": "image_gen.applied", "user_id": str(current_user.id), "project_id": str(project.id),
                    "tier": tier, "role": payload.role, **applied},
         )
+    return _response(db, project, tier)
+
+
+@router.put("/projects/{project_id}/tiers/{tier}/brand-images/logo-display", response_model=BrandImagesResponse)
+@limiter.limit(get_settings().rate_limit_image_select, key_func=user_or_ip)
+def put_logo_display(
+    project_id: str,
+    tier: str,
+    payload: LogoDisplayRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> BrandImagesResponse:
+    """"Show name in logo" (null = smart default) and Auto / Light / Dark
+    (T10.7, FR-P2-67): saved on the tier's logo selection (created if
+    missing) and the current logo re-applied with them. Free; 409 while a
+    build of the project may still be writing, like select."""
+    project = _owned_purchased_project(db, project_id, tier, current_user)
+    try:
+        row = brand_images_service.set_logo_display(
+            db, project, tier, payload.show_name, payload.theme, _project_root(project)
+        )
+    except brand_images_service.SwitchBlockedError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=BUSY_DETAIL) from None
+    except (brand_images_service.CandidateNotFoundError, BrandSwapError):
+        db.rollback()
+        raise HTTPException(status_code=404, detail=NOT_FOUND_DETAIL) from None
+    except Exception:
+        db.rollback()
+        logger.exception(
+            "Logo display change failed",
+            extra={"event": "brand_swap.logo_display_failed", "project_id": str(project.id), "tier": tier},
+        )
+        raise
+    version = row.version
+    db.commit()
+    logger.info(
+        "Logo display changed",
+        extra={"event": "image_gen.logo_display", "user_id": str(current_user.id), "project_id": str(project.id),
+               "tier": tier, "show_name": payload.show_name, "theme": payload.theme, "version": version},
+    )
     return _response(db, project, tier)
 
 

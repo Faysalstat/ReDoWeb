@@ -739,3 +739,83 @@ def test_runs_report_whether_section_images_were_placed(env, client):
     # applied_slot never reaches the candidate entries.
     assert all(set(c) == {"candidate_id", "batch_id", "role", "passed", "qc", "image_url"}
                for r in runs.values() for c in r["candidates"])
+
+
+# --- logo display (T10.7) -----------------------------------------------------------
+
+
+def _add_kit_run(state):
+    folder = state.root / "brand_candidates" / TIER / "1"
+    folder.mkdir(parents=True, exist_ok=True)
+    rel = f"brand_candidates/{TIER}/1"
+    (folder / "k.png").write_bytes(_png((40, 40)))
+    (folder / "k-lockup-light.png").write_bytes(_png((120, 40), (0, 0, 0)))
+    (folder / "k-lockup-dark.png").write_bytes(_png((120, 40), (255, 255, 255)))
+    variants = {"symbol_png": f"{rel}/k.png", "lockup_light_png": f"{rel}/k-lockup-light.png",
+                "lockup_dark_png": f"{rel}/k-lockup-dark.png"}
+    return _add_run(state, candidates=[{"id": "kit1", "path": f"{rel}/k.png", "passed": True, "qc": {},
+                                        "variants": variants}])
+
+
+def test_get_reports_logo_display_defaults(env, client):
+    _purchase(env)
+    body = client.get(BASE).json()
+    # No site name known and short text ("Hi") beside the logo: off; no header colour: light.
+    assert body["logo_display"] == {"show_name": None, "show_name_default": False, "theme": "auto",
+                                    "theme_resolved": "light"}
+
+
+def test_logo_display_validates_theme_and_show_name(env, client):
+    _purchase(env)
+    for body in ({"show_name": True, "theme": "blue"}, {"show_name": "yes", "theme": "auto"}, {"theme": "auto"}):
+        assert client.put(f"{BASE}/logo-display", json=body).status_code == 422
+    with env.factory() as db:
+        assert db.query(BrandImageSelection).count() == 0
+
+
+def test_logo_display_creates_the_row_bumps_v_and_reapplies_the_logo(env, client):
+    _purchase(env)
+    _add_kit_run(env)
+    body = client.put(f"{BASE}/logo-display", json={"show_name": True, "theme": "dark"}).json()
+    assert body["v"] == 1 and _index(env) == ORIGINAL_INDEX  # nothing applied yet: prefs only
+    assert body["logo_display"] == {"show_name": True, "show_name_default": False, "theme": "dark",
+                                    "theme_resolved": "dark"}
+    with env.factory() as db:
+        row = db.query(BrandImageSelection).one()
+        assert (row.role, row.logo_show_name, row.logo_theme, row.candidate_id) == ("logo", True, "dark", None)
+
+    body = client.post(f"{BASE}/select", json={"role": "logo", "candidate_id": "kit1"}).json()
+    images = env.root / "generated" / TIER / "images"
+    assert body["v"] == 2 and (images / "brand-logo.png").read_bytes() == _png((120, 40), (255, 255, 255))
+    assert 'src="images/brand-logo.png" alt="Acme" width="120" height="40"' in _index(env)
+
+    body = client.put(f"{BASE}/logo-display", json={"show_name": False, "theme": "auto"}).json()
+    assert body["v"] == 3 and (images / "brand-logo.png").read_bytes() == _png((40, 40))
+    assert body["selections"][0]["candidate_id"] == "kit1"
+    body = client.put(f"{BASE}/logo-display", json={"show_name": None, "theme": "light"}).json()
+    assert body["v"] == 4 and body["logo_display"]["show_name"] is None
+
+    client.post(f"{BASE}/select", json={"role": "logo", "candidate_id": None})
+    assert _index(env) == ORIGINAL_INDEX
+
+
+def test_logo_display_is_409_while_busy_and_needs_owner_and_purchase(env, client):
+    body = {"show_name": True, "theme": "auto"}
+    assert client.put(f"{BASE}/logo-display", json=body).status_code == 403
+    _purchase(env)
+    _login(env.other)
+    assert client.put(f"{BASE}/logo-display", json=body).status_code == 404
+    _login(env.me)
+    env.project.deleted_at = datetime.now(timezone.utc)
+    assert client.put(f"{BASE}/logo-display", json=body).status_code == 404
+    env.project.deleted_at = None
+    env.jobs["seo"] = types.SimpleNamespace(overall_status="running")
+    assert client.put(f"{BASE}/logo-display", json=body).status_code == 409
+    with env.factory() as db:
+        assert db.query(BrandImageSelection).count() == 0
+    env.jobs.clear()
+    env.statements.clear()
+    assert client.put(f"{BASE}/logo-display", json=body).status_code == 200
+    lock = next(i for i, s in enumerate(env.statements) if s.startswith("TIER_LOCK"))
+    brand = [i for i, s in enumerate(env.statements) if "brand_image_selections" in s]
+    assert brand and lock < brand[0]

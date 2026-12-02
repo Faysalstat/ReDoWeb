@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from ..ai.site_generator import NEW_SITE_SECTION_SLOTS
 from ..models import BrandImageSelection, ImageBatch, Project
+from ..models.brand_image_selection import LOGO_THEME_AUTO, LOGO_THEMES
 from . import brand_swap_service, cost_settings_service, tier_actions_service
 from .brand_swap_service import CANDIDATES_DIR, SWAP_ROLES, BrandSwapError
 from .draft_service import valid_candidate_id
@@ -164,11 +165,77 @@ def select(
     if candidate_id is None:
         brand_swap_service.restore_original(project_root, row)
     else:
-        brand_swap_service.apply_selection(project_root, row, path)
+        brand_swap_service.apply_selection(
+            project_root, row, path, brand_swap_service.candidate_variants(batch, candidate_id)
+        )
         row.batch_id = batch.id
         row.candidate_id = candidate_id
     db.flush()
     return row
+
+
+def set_logo_display(
+    db: Session,
+    project: Project,
+    tier: str,
+    show_name: bool | None,
+    theme: str,
+    project_root: Path,
+    *,
+    now: datetime | None = None,
+) -> BrandImageSelection:
+    """Saves the logo display prefs (T10.7, FR-P2-67) and re-applies the
+    current logo with them (free). Same locks and 409 rule as select();
+    creates the logo selection row when there is none yet. Bumps the row's
+    version (the preview's ?v=) even when no logo is applied. Raises
+    ValueError (bad theme), SwitchBlockedError, CandidateNotFoundError or
+    BrandSwapError. Caller commits."""
+    if theme not in LOGO_THEMES or not (show_name is None or isinstance(show_name, bool)):
+        raise ValueError("Invalid logo display.")
+    now = now or datetime.now(timezone.utc)
+    brand_swap_service.tier_lock(db, project.id, tier)
+    if switch_blocked(db, project, tier, now):
+        raise SwitchBlockedError(f"Tier {tier!r} of project {project.id} is being built")
+    row = (
+        db.query(BrandImageSelection)
+        .filter(
+            BrandImageSelection.project_id == project.id,
+            BrandImageSelection.tier == tier,
+            BrandImageSelection.role == "logo",
+        )
+        .with_for_update()
+        .populate_existing()
+        .one_or_none()
+    )
+    if row is None:
+        row = BrandImageSelection(project_id=project.id, tier=tier, role="logo", version=0)
+        db.add(row)
+    row.logo_show_name, row.logo_theme = show_name, theme
+    if row.candidate_id is not None:
+        batch, path = candidate_file(
+            project_root, tier_batches(db, project.id, tier), row.candidate_id, tier=tier, role="logo"
+        )
+        brand_swap_service.apply_selection(
+            project_root, row, path, brand_swap_service.candidate_variants(batch, row.candidate_id)
+        )
+    else:
+        row.version = (row.version or 0) + 1
+    db.flush()
+    return row
+
+
+def logo_display_state(project_root: Path, tier: str, row: BrandImageSelection | None) -> dict:
+    """GET brand-images' additive `logo_display`: the saved prefs plus what
+    null / auto resolve to now (brand_swap_service.logo_context)."""
+    try:
+        context = brand_swap_service.logo_context(project_root, tier, row)
+    except (BrandSwapError, OSError, ValueError):
+        context = None
+    show = row.logo_show_name if row is not None else None
+    theme = (row.logo_theme if row is not None else None) or LOGO_THEME_AUTO
+    default = context.show_name_default if context else False
+    resolved = theme if theme != LOGO_THEME_AUTO else (context.theme if context else "light")
+    return {"show_name": show, "show_name_default": default, "theme": theme, "theme_resolved": resolved}
 
 
 def applied_logo_file(db: Session, project_root: Path, project_id: uuid.UUID, tier: str) -> Path | None:
