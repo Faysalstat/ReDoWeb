@@ -535,11 +535,21 @@ class Candidate:
     attempt: int  # 1 = first try, 2 = the free regenerate
     qc: dict  # QcResult.to_dict(): admin view only
     subject: str | None = None
+    # T10.4 (additive): logo kit files ({"symbol_png": path, "lockup_light_png":
+    # path, ...}, relative to the project root) and the SVG engine's concept.
+    variants: dict | None = None
+    concept: str | None = None
 
     def record(self) -> dict:
-        """The image_batches.candidates entry: user-safe QC only."""
+        """The image_batches.candidates entry: user-safe QC only. The
+        additive keys appear only when set (hero/section records unchanged)."""
         qc = user_safe_qc(self.qc)
-        return {"id": self.id, "path": self.path, "passed": True, "qc": qc}
+        out = {"id": self.id, "path": self.path, "passed": True, "qc": qc}
+        if self.variants:
+            out["variants"] = dict(self.variants)
+        if self.concept:
+            out["concept"] = self.concept
+        return out
 
 
 @dataclass
@@ -557,6 +567,7 @@ class BatchResult:
     generation_calls: int = 0
     qc_calls: int = 0
     error: str | None = None  # internal only
+    concepts: list[str] = field(default_factory=list)  # SVG logo engine: the picked concepts (T10.4)
 
     @property
     def passed_count(self) -> int:
@@ -639,6 +650,39 @@ def logo_on_white(png: bytes) -> bytes:
     flat = Image.new("RGBA", mark.size, (255, 255, 255, 255))
     flat.alpha_composite(mark)
     return image_postprocess.to_png_bytes(flat.convert("RGB"))
+
+
+def add_raster_lockups(result: BatchResult, project_root: Path, brand_name: str, heading_font: str | None) -> None:
+    """Image engine (T10.4, FR-P2-67): Pillow lockups (mark + exact brand
+    name, render_logo_full) next to each passed logo candidate, as
+    {id}-lockup-light.png / {id}-lockup-dark.png, recorded in the
+    candidate's additive `variants`. Best-effort per candidate: a failure
+    leaves that candidate symbol-only. No-op for an empty name."""
+    if result.role != "logo" or not image_postprocess._clean_site_name(brand_name):
+        return
+    root = Path(project_root).resolve()
+    font_path = image_postprocess.resolve_font_file(heading_font) or image_postprocess.resolve_font_file("Inter")
+    for candidate in result.candidates:
+        try:
+            symbol = (root / candidate.path).resolve()
+            if not symbol.is_relative_to(root) or symbol.suffix.lower() != ".png":
+                continue
+            mark = image_postprocess.load_image(symbol.read_bytes())
+            light, dark = image_postprocess.logo_variants(mark)
+            files = {}
+            for theme, img, ink in (("light", light, "#111111"), ("dark", dark, "#FFFFFF")):
+                lockup = image_postprocess.render_logo_full(img, brand_name, font_path=font_path, text_color=ink)
+                files[theme] = (symbol.with_name(f"{candidate.id}-lockup-{theme}.png"),
+                                image_postprocess.to_png_bytes(lockup))
+            rel_dir = candidate.path.rsplit("/", 1)[0]
+            variants = {"symbol_png": candidate.path}
+            for theme, (target, data) in files.items():
+                target.write_bytes(data)
+                variants[f"lockup_{theme}_png"] = f"{rel_dir}/{target.name}"
+            candidate.variants = variants
+        except Exception:
+            logger.warning("logo lockup not built; candidate kept symbol-only", exc_info=True,
+                           extra={"event": "image_gen.lockup_skipped", "role": "logo"})
 
 
 def _slot_prompts(role: str, brief: ImageBrief, n: int, subjects: list[str] | None) -> list[tuple[str, str | None]]:

@@ -1,6 +1,16 @@
 """Post-purchase "Generate logo & hero" run (PRD-phase2 R2 FR-P2-46..51;
 docs/phase2-implementation-plan.md "M3 (R2)" -> Run task).
 
+M10 (T10.4): the saved logo brief (brand_brief_service.get_brief) gives
+the logo's brand name and idea (also moderated); `logo_engine == "svg"`
+sends the logo role to logo_svg.agent.run_svg_logo_batch with the tier's
+logo model (its text calls are recorded as image_generation under that
+model), "image" keeps run_batch and adds the Pillow lockup as a variant.
+SVG candidates store their concept, and the last runs' concepts are passed
+on so "Generate 3 more" doesn't repeat them. With `hero_generation_enabled`
+off the run has no hero row (brand_images_service.run_roles), so only the
+logo counts as "passed".
+
 routers/brand_images.start_brand_image_run inserted the run's queued
 image_batches rows (logo, hero, + section for new sites) under the project
 lock and enqueued this task with {project_id, tier, run_number}. Steps:
@@ -49,6 +59,8 @@ from pathlib import Path
 
 from ..ai import image_agent, image_moderation
 from ..ai.blueprint_schema import BlueprintDocument
+from ..ai.logo_svg import agent as logo_agent
+from ..ai.logo_svg import prompts as logo_prompts
 from ..ai.openrouter_client import generate_images
 from ..config import get_settings
 from ..db.session import SessionLocal
@@ -56,6 +68,7 @@ from ..models import ImageBatch, Project
 from ..observability import context as log_context
 from ..schemas.draft import NewSiteAnswers
 from ..services import (
+    brand_brief_service,
     brand_images_service,
     brand_swap_service,
     cost_settings_service,
@@ -70,6 +83,10 @@ from ..services.wallet_service import InsufficientCreditsError
 logger = logging.getLogger(__name__)
 
 ROLE_COUNTS = {"logo": 3, "hero": 3}
+# "Generate 3 more" (SVG engine): concepts of this many earlier runs of the
+# tier are passed on so they aren't repeated (FR-P2-67).
+PREVIOUS_CONCEPT_RUNS = 3
+MAX_PREVIOUS_CONCEPTS = 12
 INSUFFICIENT_ERROR = "insufficient credits at settlement"
 FAILED_ERROR = "the image run failed"
 
@@ -146,9 +163,12 @@ def _record_batch_usage(db, ctx: dict) -> None:
         return
     project, (model, qc_model) = ctx["project"], ctx["models"]
     run = (ctx["tier"], ctx["run_number"])
-    for batch in ctx["batches"].values():
+    for role, batch in ctx["batches"].items():
         if batch.generation_calls:
-            _record(db, project, model, "image_generation", batch.generation_usage, *run)
+            # The SVG logo engine's text calls go under the logo model, still
+            # purpose image_generation (FR-P2-67).
+            role_model = ctx.get("role_models", {}).get(role, model)
+            _record(db, project, role_model, "image_generation", batch.generation_usage, *run)
         if batch.qc_calls:
             _record(db, project, qc_model, "image_qc", batch.qc_usage, *run)
 
@@ -227,11 +247,25 @@ def _run(db, pid: uuid.UUID, tier: str, run_number: int, ctx: dict) -> dict:
     brief = image_agent.brief_from_blueprint(
         blueprint, answers, allow_people=cost_settings_service.get_allow_people_in_images(db=db)
     )
+    # The saved logo brief (or its pre-fill): its brand name and logo idea
+    # override the blueprint for the logo (FR-P2-56).
+    saved = brand_brief_service.get_brief(db, project)
+    logo_brief = logo_prompts.make_logo_brief(
+        brief, brand_name=saved.brand_name, logo_idea=saved.logo_idea,
+        category=brief.industry or blueprint.meta.site_category, audience=getattr(answers, "audience", None),
+    )
+    ctx["logo_brief"] = logo_brief
 
-    # Moderation pre-check, before any image call (PRD §5.7).
+    # Moderation pre-check, before any image call (PRD §5.7). It also covers
+    # the logo brief: the brand name as the name, the logo idea (and a
+    # blueprint name the brand name replaced) with the description.
     moderation_model = model_config_service.get_vision_model(db)
+    description = " | ".join(
+        t for t in (brief.description, logo_brief.logo_idea,
+                    brief.name if brief.name != logo_brief.brand_name else "") if t
+    )
     verdict = image_moderation.moderate(
-        brief.name, brief.description, answers.style_notes if answers else None, model=moderation_model
+        logo_brief.brand_name, description, answers.style_notes if answers else None, model=moderation_model
     )
     if verdict.usage:
         _record(db, project, moderation_model, "image_moderation", verdict.usage, tier, run_number)
@@ -276,7 +310,9 @@ def _generate(
         model=model, qc_model=qc_model, min_score=min_score, project_root=project_root,
         rel_dir=_rel_dir(tier, run_number), id_prefix=f"r{run_number}",
     )
+    logo_brief = ctx.get("logo_brief")
     jobs = {}
+    role_models: dict[str, str] = {}
     for role in roles:
         if role == "section":
             count = brand_images_service.section_count(db, getattr(project, "kind", None))
@@ -287,16 +323,24 @@ def _generate(
                 subjects=image_agent.section_subjects(brief, count),
                 generate=partial(generate_images, timeout=get_settings().section_image_timeout_seconds),
             )
+        elif role == "logo" and logo_brief is not None:
+            engine = cost_settings_service.get_logo_engine(db=db)
+            jobs[role] = dict(n=ROLE_COUNTS[role], engine=engine, logo_brief=logo_brief)
+            if engine == cost_settings_service.LOGO_ENGINE_SVG:
+                role_models[role] = model_config_service.get_logo_model(tier, db=db)
+                jobs[role].update(model=role_models[role],
+                                  previous_concepts=_previous_concepts(db, project.id, tier, run_number))
         else:
             jobs[role] = dict(n=ROLE_COUNTS[role])
     logger.info(
         "image run generating",
-        extra=_log_extra("image_gen.run_generating", project.id, tier, run_number, roles=list(jobs), model=model),
+        extra=_log_extra("image_gen.run_generating", project.id, tier, run_number, roles=list(jobs), model=model,
+                         logo_engine=jobs.get("logo", {}).get("engine"), logo_model=role_models.get("logo")),
     )
     # Roles in parallel so a run stays near PRD §7's ~2 min.
     with ThreadPoolExecutor(max_workers=max(1, len(jobs))) as pool:
         futures = {
-            role: log_context.submit_with_context(pool, _run_role, role, brief, **common, **kw)
+            role: log_context.submit_with_context(pool, _run_role, role, brief, **{**common, **kw})
             for role, kw in jobs.items()
         }
     results, error = {}, None
@@ -305,16 +349,40 @@ def _generate(
             results[role] = future.result()
         except Exception as exc:  # the other roles' paid calls still get their usage rows
             error = error or exc
-    ctx.update(project=project, models=(model, qc_model), batches=results, tier=tier, run_number=run_number)
+    ctx.update(project=project, models=(model, qc_model), batches=results, tier=tier, run_number=run_number,
+               role_models=role_models)
     if error is not None:
         raise error
     return results
 
 
-def _run_role(role: str, brief, **kw):
-    """One role's batch in a pool thread, its lines tagged with the role."""
+def _run_role(role: str, brief, *, engine: str | None = None, logo_brief=None, **kw):
+    """One role's batch in a pool thread, its lines tagged with the role.
+    The logo goes to the SVG agent when engine == "svg"; the image engine's
+    logos get the Pillow lockup with the brief's brand name added."""
     with log_context.scope(role=role):
-        return image_agent.run_batch(role, brief, **kw)
+        if role == "logo" and engine == cost_settings_service.LOGO_ENGINE_SVG:
+            return logo_agent.run_svg_logo_batch(logo_brief, **kw)
+        result = image_agent.run_batch(role, brief, **kw)
+        if role == "logo" and logo_brief is not None:
+            image_agent.add_raster_lockups(result, kw["project_root"], logo_brief.brand_name, brief.heading_font)
+        return result
+
+
+def _previous_concepts(db, project_id: uuid.UUID, tier: str, run_number: int) -> list[str]:
+    """Concepts of the tier's last PREVIOUS_CONCEPT_RUNS earlier logo runs
+    (stored on their candidates), newest first."""
+    rows = [r for r in brand_images_service.tier_batches(db, project_id, tier)
+            if r.role == "logo" and (r.run_number or 0) < run_number]
+    runs = sorted({r.run_number for r in rows}, reverse=True)[:PREVIOUS_CONCEPT_RUNS]
+    out: list[str] = []
+    for number in runs:
+        for row in (r for r in rows if r.run_number == number):
+            for c in row.candidates or []:
+                concept = c.get("concept") if isinstance(c, dict) else None
+                if isinstance(concept, str) and concept and concept not in out:
+                    out.append(concept)
+    return out[:MAX_PREVIOUS_CONCEPTS]
 
 
 def _finish(db, project, tier: str, run_number: int, ctx: dict, project_root: Path) -> dict:
@@ -365,7 +433,8 @@ def _finish(db, project, tier: str, run_number: int, ctx: dict, project_root: Pa
             continue
         logger.info(
             "image role finished",
-            extra=_log_extra("image_gen.role_finished", pid, tier, run_number, role=role, model=model,
+            extra=_log_extra("image_gen.role_finished", pid, tier, run_number, role=role,
+                             model=ctx.get("role_models", {}).get(role, model),
                              status=batch.status, passed=batch.passed_count, requested=batch.requested,
                              cost_usd=batch.generation_usage.get("cost"), qc_model=qc_model,
                              qc_cost_usd=batch.qc_usage.get("cost")),

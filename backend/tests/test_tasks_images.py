@@ -23,10 +23,11 @@ from sqlalchemy.pool import StaticPool
 
 from app.ai import image_agent, image_moderation
 from app.db.base import Base
-from app.models import CostSetting, CreditTransaction, CreditWallet, ImageBatch, User
+from app.models import BrandBrief, CostSetting, CreditTransaction, CreditWallet, ImageBatch, User
 from app.services import (
     brand_images_service,
     brand_swap_service,
+    cost_settings_service,
     image_credit_service,
     model_config_service,
     tier_actions_service,
@@ -65,7 +66,7 @@ def env(tmp_path, monkeypatch):
     Base.metadata.create_all(
         engine,
         tables=[User.__table__, CreditWallet.__table__, CreditTransaction.__table__, CostSetting.__table__,
-                ImageBatch.__table__],
+                ImageBatch.__table__, BrandBrief.__table__],
     )
     factory = sessionmaker(bind=engine, expire_on_commit=False)
     with factory() as db:
@@ -100,6 +101,11 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(model_config_service, "get_image_qc_model", lambda db=None: "qc-model")
     monkeypatch.setattr(model_config_service, "get_vision_model", lambda db=None: "mod-model")
     monkeypatch.setattr(brand_images_service, "switch_blocked", lambda db, project, tier, now: state.blocked)
+    # T10.4: these tests cover the image engine with the hero on (their
+    # pre-M10 behaviour). The defaults (svg engine, hero off) are covered in
+    # test_logo_svg_run.py.
+    monkeypatch.setattr(cost_settings_service, "get_hero_generation_enabled", lambda db=None: True)
+    monkeypatch.setattr(cost_settings_service, "get_logo_engine", lambda db=None: "image")
 
     def moderate(name, description, notes, *, model):
         state.moderation_calls.append({"name": name, "notes": notes, "model": model})

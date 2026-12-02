@@ -78,7 +78,8 @@ To add a field to one line, use `logger.info("…", extra={"event": "x.y", "dura
 | `image_gen.call_failed` | openrouter_client.generate_images: every request failed. model, requested, error (≤500 chars) | WARNING |
 | `image_gen.image_ignored` | openrouter_client: images dropped from a response (reasons, e.g. a remote URL that is never fetched) | WARNING |
 | `image_gen.qc_failed` / `image_gen.qc_malformed` | image_agent: QC call failed / unusable reply, so the candidate is not passed. role, model, error | WARNING |
-| `image_gen.batch_completed` | image_agent.run_batch: role, model, requested, passed, status, rejected, generation_calls, qc_calls, cost_usd | INFO |
+| `image_gen.batch_completed` | image_agent.run_batch: role, model, requested, passed, status, rejected, generation_calls, qc_calls, cost_usd. The SVG logo agent (`logo_svg/agent.py`, T10.4) logs the same event with `engine="svg"`, the logo model and `concepts` (count) | INFO |
+| `image_gen.lockup_skipped` / `image_gen.svg_slot_failed` | a logo candidate kept symbol-only because its lockup couldn't be built (never names the missing characters) / one SVG concept slot raised unexpectedly (traceback; the other slots go on) | WARNING |
 | `image_gen.role_finished` | tasks_images: role, model, qc_model, status, passed, requested, cost_usd, qc_cost_usd | INFO |
 | `image_gen.charged` | image_credit_service.settle_run: user_id, credits (ledger key `image_regen:{project}:{tier}:{run}`) | INFO |
 | `image_gen.insufficient_credits` | tasks_images: the balance was too low at settlement, so the run failed uncharged. user_id | WARNING |

@@ -42,8 +42,11 @@ def section_count(db: Session, kind: str | None) -> int:
 
 
 def run_roles(db: Session, kind: str | None) -> list[str]:
-    """The image_batches roles of one run (FR-P2-47)."""
-    return ["logo", "hero"] + (["section"] if section_count(db, kind) > 0 else [])
+    """The image_batches roles of one run (FR-P2-47). No hero row while
+    `hero_generation_enabled` is off (FR-P2-59, the default): logo only,
+    plus sections for new sites."""
+    hero = ["hero"] if cost_settings_service.get_hero_generation_enabled(db=db) else []
+    return ["logo", *hero] + (["section"] if section_count(db, kind) > 0 else [])
 
 
 def tier_batches(db: Session, project_id: uuid.UUID, tier: str) -> list[ImageBatch]:

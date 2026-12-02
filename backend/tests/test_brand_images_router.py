@@ -508,9 +508,11 @@ def test_resolve_safe_path_still_serves_output_files(env):
 def start_env(env, monkeypatch):
     """start_run's project row lock is faked (projects can't be created in
     SQLite); enqueue is captured instead of writing a queued_jobs row."""
-    from app.services import image_credit_service
+    from app.services import cost_settings_service, image_credit_service
 
     env.enqueued = []
+    # Pre-M10 coverage with the hero on; hero off (the default) is tested below.
+    monkeypatch.setattr(cost_settings_service, "get_hero_generation_enabled", lambda db=None: True)
     monkeypatch.setattr(image_credit_service, "_lock_project", lambda db, pid: env.project)
     monkeypatch.setattr(router_mod, "enqueue", lambda db, task, payload: env.enqueued.append((task, payload)))
     return env
@@ -545,6 +547,20 @@ def test_start_first_run_is_included_and_enqueues_the_task(start_env, client):
     rows = _batches(start_env, 1)
     assert sorted(r.role for r in rows) == ["hero", "logo"]  # redesign: no section row
     assert {r.status for r in rows} == {"queued"} and {r.quoted_credits for r in rows} == {0}
+
+
+def test_start_with_the_hero_off_creates_no_hero_row(start_env, client, monkeypatch):
+    """T10.4 / FR-P2-59: hero_generation_enabled off (the default, see
+    test_phase2_r4_logo_settings) -> logo only, plus the section row for a
+    new site."""
+    from app.services import cost_settings_service
+
+    monkeypatch.setattr(cost_settings_service, "get_hero_generation_enabled", lambda db=None: False)
+    _purchase(start_env)
+    assert client.post(BASE).status_code == 200
+    assert [r.role for r in _batches(start_env, 1)] == ["logo"]
+    with start_env.factory() as db:
+        assert brand_images_service.run_roles(db, "new") == ["logo", "section"]
 
 
 def test_start_new_site_adds_a_section_row_capped_and_off_at_zero(start_env, client, monkeypatch):
