@@ -76,7 +76,7 @@ from ..ai import image_postprocess
 from ..ai.site_generator import DARK_LOGO_ROLE, RDW_ATTR, RDW_HERO, RDW_LOGO, rdw_section_anchor
 from . import brand_assets_service, logo_display
 from .download_service import NESTED_OUTPUT_DIRS
-from .new_site_zip import is_new_site
+from .new_site_zip import KIT_ZIP_NAMES, is_new_site
 
 logger = logging.getLogger(__name__)
 
@@ -160,6 +160,26 @@ def candidate_variants(batch, candidate_id: str | None) -> dict:
     )
     variants = candidate.get("variants") if candidate else None
     return variants if isinstance(variants, dict) else {}
+
+
+def candidate_kit_files(project_root: Path, tier: str, variants: dict | None) -> dict[str, Path]:
+    """The candidate's kit files for the ZIP (T10.7b): known keys only
+    (new_site_zip.KIT_ZIP_NAMES), each path from the row resolved inside
+    brand_candidates/{tier}/, with the key's suffix, an existing file.
+    Anything else is ignored."""
+    if not variants or not _TIER_RE.match(tier or ""):
+        return {}
+    root = Path(project_root).resolve()
+    base, out = root / CANDIDATES_DIR / tier, {}
+    for key in KIT_ZIP_NAMES:
+        rel = variants.get(key)
+        try:
+            path = _inside(base, root / rel) if isinstance(rel, str) and rel else None
+        except BrandSwapError:
+            path = None
+        if path is not None and path.suffix.lower() == "." + key.rsplit("_", 1)[1] and path.is_file():
+            out[key] = path
+    return out
 
 
 def _lockup_files(root: Path, tier: str, variants: dict | None) -> dict[str, bytes] | None:
@@ -301,12 +321,15 @@ def _wordmark_edits(text: str, stable: str, size: tuple[int, int]) -> list[list[
 
 def _wordmark_lockup_edits(
     text: str, site_dir: Path, stable: str, lockup: dict, sizes: dict[str, tuple[int, int]]
-) -> tuple[list[list[str]], set[str]]:
+) -> tuple[list[tuple[int, int, str, str]], set[str]]:
     """New site, name shown (FR-P2-58): each text wordmark's content is
     replaced by the lockup <img> (the name in alt), so the name appears once.
     The whole element is one journaled edit. Auto theme picks per wordmark
     (a dark footer gets the dark lockup); an explicit theme applies to all.
-    A wordmark holding a nested same-name tag or an <img> is left alone."""
+    A wordmark holding a nested same-name tag or an <img> is left alone.
+    Returns (start, end, old, new) per wordmark in document order, applied
+    by position (_splice), so byte-identical wordmarks on different
+    backgrounds each get their own theme (T10.7b)."""
     tags = [m for m in _START_TAG_RE.finditer(text) if _has_rdw(m.group(0), RDW_LOGO) and _tag_name(m.group(0)) != "img"]
     themes = [lockup["theme"]] * len(tags)
     if tags and not lockup["explicit"]:
@@ -314,13 +337,13 @@ def _wordmark_lockup_edits(
         els = [e for e in soup.find_all(attrs={RDW_ATTR: RDW_LOGO}) if e.name != "img"]
         if len(els) == len(tags):
             themes = [logo_display.element_theme(e, rules) for e in els]
-    edits: dict[str, str] = {}
+    edits: list[tuple[int, int, str, str]] = []
     used: set[str] = set()
     for m, theme in zip(tags, themes):
         name = _tag_name(m.group(0))
         close = re.compile(rf"</{name}\s*>", re.I).search(text, m.end())
         inner = text[m.end():close.start()] if close else ""
-        if close is None or re.search(rf"<(?:{name}|img)\b", inner, re.I) or text[m.start():close.end()] in edits:
+        if close is None or re.search(rf"<(?:{name}|img)\b", inner, re.I):
             continue
         src = stable if theme == lockup["theme"] else (DARK_STABLE if theme == "dark" else LIGHT_STABLE)
         alt = re.sub(r"\s+", " ", re.sub(r"<[^>]*>", "", inner)).strip().replace('"', "&quot;")
@@ -330,9 +353,27 @@ def _wordmark_lockup_edits(
             f'<img src="images/{src}" alt="{alt}" width="{max(1, round(40 * w / h))}" height="40" '
             f'style="height:2.5rem;width:auto;max-width:100%;vertical-align:middle" {_SWAP_MARK}="{_LOCKUP_MARK}">'
         )
-        edits[text[m.start():close.end()]] = m.group(0) + img + close.group(0)
+        edits.append((m.start(), close.end(), text[m.start():close.end()], m.group(0) + img + close.group(0)))
         used.add(src)
-    return [[o, n] for o, n in edits.items()], used
+    return edits, used
+
+
+def _splice(text: str, splices: list[tuple[int, int, str, str]], done: list[list[str]]) -> str:
+    """Applies (start, end, old, new) edits planned on this exact `text` by
+    position. Skips one nested in an earlier applied edit, one whose span
+    no longer matches, and one whose new text is already present (it could
+    not be undone exactly). Each applied [old, new] is journaled once: the
+    undo's str.replace restores every copy of an identical pair."""
+    out: list[str] = []
+    pos = 0
+    for start, end, old, new in sorted(splices, key=lambda s: s[0]):
+        if start < pos or text[start:end] != old or new in text:
+            continue
+        out += [text[pos:start], new]
+        pos = end
+        if [old, new] not in done:
+            done.append([old, new])
+    return "".join(out) + text[pos:]
 
 
 def _hero_style_edit(stable: str) -> str:
@@ -632,29 +673,30 @@ def apply_selection(project_root: Path, selection, candidate_path: Path, variant
 
 def _apply_dirs(dirs, journal, status, backup_root, new_site, role, stable, files, mapping, sizes, lockup=None) -> None:
     for key, d in dirs:
-        planned: dict[Path, list[list[str]]] = {}
+        # Per file: (string edits, positional wordmark-lockup splices).
+        planned: dict[Path, tuple[list[list[str]], list[tuple[int, int, str, str]]]] = {}
         used: set[str] = set()
         for p in _site_files(d):
             text = _read(p)
             edits, hits = _plan_text(text, p.suffix.lower() == ".css", mapping, sizes)
+            splices: list[tuple[int, int, str, str]] = []
             if new_site and role == "logo" and p.suffix.lower() == ".html" and lockup:
-                wordmarks, names = _wordmark_lockup_edits(text, d, stable, lockup, sizes)
-                edits += wordmarks
+                splices, names = _wordmark_lockup_edits(text, d, stable, lockup, sizes)
                 hits |= names
             elif new_site and role == "logo" and p.suffix.lower() == ".html":
                 wordmarks = _wordmark_edits(text, stable, sizes[stable])
                 edits += wordmarks
                 hits |= {stable} if wordmarks else set()
             used |= hits
-            if edits:
-                planned[p] = edits
+            if edits or splices:
+                planned[p] = (edits, splices)
         if new_site and role == "hero" and not used:
             for p in _site_files(d):
                 text = _read(p)
                 if p.suffix.lower() == ".html" and text.count("</head>") == 1 and any(
                     _has_rdw(m.group(0), RDW_HERO) for m in _START_TAG_RE.finditer(text)
                 ):
-                    planned[p], used = [["</head>", _hero_style_edit(stable)]], {stable}
+                    planned[p], used = ([["</head>", _hero_style_edit(stable)]], []), {stable}
                     break
         if not used:
             status[key] = "not_used"
@@ -669,9 +711,11 @@ def _apply_dirs(dirs, journal, status, backup_root, new_site, role, stable, file
                 shutil.copyfile(target, backup)
             entry["images"] = sorted(set(entry["images"]) | {name})
             target.write_bytes(files[name])
-        for p, edits in planned.items():
+        for p, (edits, splices) in planned.items():
             text = _read(p)
             done = []
+            # Positions were planned on this text: splice before any string edit.
+            text = _splice(text, splices, done)
             for old, new in edits:
                 if new in text:  # can't be undone exactly; leave it alone
                     continue

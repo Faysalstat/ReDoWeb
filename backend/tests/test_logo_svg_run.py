@@ -167,6 +167,26 @@ def test_image_engine_unchanged_plus_pillow_lockup(svg_env, monkeypatch):
         ("image_generation", "img-model"), ("image_moderation", "mod-model"), ("image_qc", "qc-model")]
 
 
+def test_image_engine_logo_prompt_takes_the_saved_brief(svg_env, monkeypatch):
+    """T10.7b (FR-P2-56): the brand name as context and the sanitised logo
+    idea; the fixed clauses (no text) still come last."""
+    monkeypatch.setattr(cost_settings_service, "get_logo_engine", lambda db=None: "image")
+    with svg_env.factory() as db:
+        db.add(BrandBrief(project_id=PID, brand_name="Northwind Pipes",
+                          logo_idea='a compass\nmade of "pipes"\x07 ' + "x" * 400))
+        db.commit()
+    _start(svg_env)
+    assert _run(svg_env, 1)["status"] == "succeeded"
+
+    prompt = svg_env.generate.calls[0]["prompt"]
+    assert '"Northwind Pipes"' in prompt
+    idea = image_agent.sanitize_text('a compass\nmade of "pipes"\x07 ' + "x" * 400, image_agent.MAX_LOGO_IDEA_CHARS)
+    assert f'idea for the symbol: "{idea}".' in prompt and "\n" not in prompt and "\x07" not in prompt
+    assert len(idea) == image_agent.MAX_LOGO_IDEA_CHARS
+    assert prompt.endswith(" ".join(image_agent.fixed_clauses("logo", allow_people=False)))
+    assert "draw the name" not in prompt.lower() and "with the name" not in prompt.lower()
+
+
 def test_pillow_lockup_failure_keeps_the_candidate(svg_env, monkeypatch):
     monkeypatch.setattr(cost_settings_service, "get_logo_engine", lambda db=None: "image")
 

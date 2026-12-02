@@ -265,13 +265,19 @@ def download_file(
         raise HTTPException(status_code=404, detail=f"No ready '{tier}' output for this project yet")
 
     # No charge here -- the purchase already happened (POST /purchase).
-    # A new site's brand/ folder follows the applied AI logo; without a
-    # brand_candidates/{tier}/ folder (every project without an image run)
-    # this returns None without a DB call.
-    brand_logo = brand_images_service.applied_logo_file(
+    # The brand/ folder follows the applied AI logo and its kit (a redesign
+    # gets one only then); without a brand_candidates/{tier}/ folder (every
+    # project without an image run) this returns None without a DB call.
+    brand_logo = brand_images_service.applied_logo(
         db, Path(get_settings().storage_root) / "projects" / str(project.id), project.id, tier
     )
-    archive_path = build_download_zip(project_id, tier, output.output_storage_path, brand_logo_path=brand_logo)
+    archive_path = build_download_zip(
+        project_id,
+        tier,
+        output.output_storage_path,
+        brand_logo_path=brand_logo.path if brand_logo else None,
+        brand_logo_variants=brand_logo.variants if brand_logo else None,
+    )
     return FileResponse(
         archive_path, media_type="application/zip", filename=f"{project_id}-{tier}.zip"
     )

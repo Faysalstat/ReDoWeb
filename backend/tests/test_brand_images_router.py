@@ -412,6 +412,29 @@ def test_applied_logo_file_follows_the_selection(env, client):
         assert brand_images_service.applied_logo_file(db, env.root, PID, TIER) is None
 
 
+def test_applied_logo_returns_the_contained_kit_files_only(env, client):
+    """T10.7b: the ZIP's kit comes from the candidate record's variants,
+    known keys only, each inside brand_candidates/{tier}/ with its suffix."""
+    _purchase(env)
+    folder = env.root / "brand_candidates" / TIER / "1"
+    folder.mkdir(parents=True)
+    rel = f"brand_candidates/{TIER}/1"
+    for name in ("k.png", "k.svg", "k-black.svg", "k-lockup-dark.png"):
+        (folder / name).write_bytes(_png() if name.endswith(".png") else b"<svg/>")
+    (env.root / "evil.svg").write_bytes(b"<svg/>")
+    variants = {"symbol_png": f"{rel}/k.png", "symbol_svg": f"{rel}/k.svg", "black_svg": f"{rel}/k-black.svg",
+                "white_svg": "evil.svg", "lockup_dark_svg": f"{rel}/k-lockup-dark.png",
+                "lockup_light_svg": f"{rel}/missing.svg", "other": f"{rel}/k.svg"}
+    _add_run(env, candidates=[{"id": "kit1", "path": f"{rel}/k.png", "passed": True, "qc": {},
+                               "variants": variants}])
+    client.post(f"{BASE}/select", json={"role": "logo", "candidate_id": "kit1"})
+    with env.factory() as db:
+        logo = brand_images_service.applied_logo(db, env.root, PID, TIER)
+    assert logo.path == (folder / "k.png").resolve()
+    assert logo.variants == {k: (folder / v).resolve() for k, v in
+                             (("symbol_png", "k.png"), ("symbol_svg", "k.svg"), ("black_svg", "k-black.svg"))}
+
+
 # --- tier_actions (additive) --------------------------------------------------------
 
 
@@ -763,6 +786,60 @@ def test_get_reports_logo_display_defaults(env, client):
     # No site name known and short text ("Hi") beside the logo: off; no header colour: light.
     assert body["logo_display"] == {"show_name": None, "show_name_default": False, "theme": "auto",
                                     "theme_resolved": "light"}
+
+
+def _spy_context(monkeypatch):
+    calls = []
+    real = brand_swap_service.logo_context
+
+    def spy(*a, **kw):
+        calls.append(a)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(brand_swap_service, "logo_context", spy)
+    return calls
+
+
+def test_get_caches_the_logo_display_by_file_stats(env, client, monkeypatch):
+    """T10.7b: the poll doesn't re-parse index.html + CSS when nothing changed."""
+    _purchase(env)
+    calls = _spy_context(monkeypatch)
+    first = client.get(BASE).json()["logo_display"]
+    assert client.get(BASE).json()["logo_display"] == first and len(calls) == 1
+    # A changed page is parsed again: a dark header now resolves Auto to dark.
+    index = env.root / "generated" / TIER / "index.html"
+    index.write_text(ORIGINAL_INDEX.replace("<body>", '<body><header class="bg-black">').replace(
+        "<h1>", "</header><h1>"), encoding="utf-8")
+    second = client.get(BASE).json()["logo_display"]
+    assert len(calls) == 2 and second["theme_resolved"] == "dark"
+    # Prefs come from the row on every call; the cached context still applies.
+    client.put(f"{BASE}/logo-display", json={"show_name": True, "theme": "light"})
+    body = client.get(BASE).json()["logo_display"]
+    assert body["show_name"] is True and body["theme_resolved"] == "light"
+
+
+def test_get_does_not_parse_pages_while_a_run_is_active(env, client, monkeypatch):
+    _purchase(env)
+    _add_run(env, 1, status="running", candidates=[])
+    calls = _spy_context(monkeypatch)
+    body = client.get(BASE).json()
+    assert body["run_active"] is True and calls == []
+    # No known context yet: the no-page defaults (a redesign: name off, light).
+    assert body["logo_display"] == {"show_name": None, "show_name_default": False, "theme": "auto",
+                                    "theme_resolved": "light"}
+
+
+def test_get_while_a_run_is_active_returns_the_last_known_context(env, client, monkeypatch):
+    _purchase(env)
+    index = env.root / "generated" / TIER / "index.html"
+    index.write_text(ORIGINAL_INDEX.replace("<body>", '<body><header class="bg-black">').replace(
+        "<h1>", "</header><h1>"), encoding="utf-8")
+    assert client.get(BASE).json()["logo_display"]["theme_resolved"] == "dark"
+    _add_run(env, 1, status="running", candidates=[])
+    calls = _spy_context(monkeypatch)
+    index.write_text(ORIGINAL_INDEX, encoding="utf-8")  # not read while the run is active
+    body = client.get(BASE).json()
+    assert calls == [] and body["logo_display"]["theme_resolved"] == "dark"
 
 
 def test_logo_display_validates_theme_and_show_name(env, client):

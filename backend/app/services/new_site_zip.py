@@ -11,7 +11,13 @@ For a new site the ZIP gets:
   apple-touch-icon.png at the root -- only when a brand logo file exists
   (the tier's applied AI logo candidate when there is one, else the upload).
   Any image failure is logged and the brand files are left out; the
-  download itself never fails because of them.
+  download itself never fails because of them. T10.7b: an applied
+  SVG-engine logo gives the SVG kit instead (brand/logo.svg, lockups,
+  black/white, brand/head-snippet.html; favicon.ico, apple-touch-icon,
+  icon-192/512, maskable-512, site.webmanifest at the root); an
+  image-engine logo adds its Pillow lockups to the PNG kit. A redesign
+  gets the same kit, all inside brand/, only when an AI logo is applied
+  (redesign_brand_files).
 - In every .html copy: tel:/mailto: links to a placeholder value are
   unwrapped (placeholder_links, same rule as the SEO pass), and icon links
   to the favicons are added to a top-level page that has no icon link yet.
@@ -54,6 +60,26 @@ FAVICON_LINKS = (
     '<link rel="icon" type="image/png" href="favicon.png">'
     '<link rel="apple-touch-icon" href="apple-touch-icon.png">'
 )
+# The SVG kit's web icons (logo_svg.icons.web_icon_set) sit at the root;
+# relative hrefs, since every page is a top-level file.
+SVG_KIT_ICON_LINKS = (
+    '<link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48">'
+    '<link rel="apple-touch-icon" href="apple-touch-icon.png">'
+    '<link rel="manifest" href="site.webmanifest">'
+)
+HEAD_SNIPPET_NAME = "head-snippet.html"
+# Applied candidate's kit `variants` key -> ZIP name (T10.7b). Only these
+# keys are ever read (brand_swap_service.candidate_kit_files).
+KIT_ZIP_NAMES = {
+    "symbol_svg": "brand/logo.svg",
+    "symbol_png": "brand/logo.png",
+    "lockup_light_svg": "brand/logo-lockup-light.svg",
+    "lockup_light_png": "brand/logo-lockup-light.png",
+    "lockup_dark_svg": "brand/logo-lockup-dark.svg",
+    "lockup_dark_png": "brand/logo-lockup-dark.png",
+    "black_svg": "brand/logo-black.svg",
+    "white_svg": "brand/logo-white.svg",
+}
 _ICON_LINK_RE = re.compile(r"<link\b[^>]*\brel\s*=\s*[\"']?[^\"'>]*icon", re.IGNORECASE)
 _HEAD_CLOSE_RE = re.compile(r"</head\s*>", re.IGNORECASE)
 
@@ -148,20 +174,63 @@ def _mark(img):
     return img
 
 
+def _svg_kit_files(blueprint: BlueprintDocument | None, variants: dict[str, Path]) -> dict[str, bytes] | None:
+    """An SVG-engine logo's kit (T10.7b): every kit file under brand/ (SVGs
+    re-sanitised), web icons at the root, the head snippet in brand/. None
+    when the symbol SVG can't be read or sanitised (the caller falls back
+    to the PNG kit). Raises on an image failure (caller logs)."""
+    from ..ai.logo_svg.icons import web_icon_set
+    from ..ai.logo_svg.sanitize import SvgRejected, sanitize_svg
+
+    try:
+        symbol = sanitize_svg(variants["symbol_svg"].read_bytes().decode("utf-8"))
+    except (OSError, UnicodeDecodeError, SvgRejected):
+        return None
+    files: dict[str, bytes] = {}
+    for key, name in KIT_ZIP_NAMES.items():
+        path = variants.get(key)
+        if path is None:
+            continue
+        if key.endswith("_svg"):
+            try:
+                files[name] = sanitize_svg(path.read_bytes().decode("utf-8")).encode("utf-8")
+            except (UnicodeDecodeError, SvgRejected):
+                continue  # a bad variant is left out, the rest of the kit stays
+        else:
+            files[name] = path.read_bytes()
+    site_name = blueprint.meta.site_name if blueprint is not None else ""
+    for name, data in web_icon_set(symbol, name=site_name).items():
+        files[f"brand/{name}" if name == HEAD_SNIPPET_NAME else name] = data
+    return files
+
+
 def build_brand_files(
-    project_root: Path, blueprint: BlueprintDocument | None, logo_path: Path | None = None
+    project_root: Path,
+    blueprint: BlueprintDocument | None,
+    logo_path: Path | None = None,
+    logo_variants: dict[str, Path] | None = None,
 ) -> dict[str, bytes]:
     """brand/ logo files and root favicons; {} when there is no brand logo
     or any image step fails (logged, never raised). `logo_path` is the
     tier's applied AI logo candidate (FR-P2-49: the ZIP follows the
     choice); it replaces the uploaded logo, and its dark variant is derived
-    rather than taken from the upload's dark file."""
+    rather than taken from the upload's dark file.
+
+    `logo_variants` (T10.7b): the applied candidate's kit files (already
+    resolved inside brand_candidates/{tier}/). With a symbol SVG (the SVG
+    engine) the ZIP gets the SVG kit and web icons instead of the PNG kit;
+    otherwise the PNG kit plus the candidate's Pillow lockups, if any."""
     from ..ai.site_generator import DARK_LOGO_ROLE
 
     logo_rel = brand_assets_service.find(project_root, "logo")
     if logo_rel is None and logo_path is None:
         return {}
+    variants = (logo_variants or {}) if logo_path is not None else {}
     try:
+        if "symbol_svg" in variants:
+            files = _svg_kit_files(blueprint, variants)
+            if files is not None:
+                return files
         source = logo_path if logo_path is not None else project_root / logo_rel
         logo = image_postprocess.load_image(source.read_bytes())
         mark = _mark(logo)
@@ -185,6 +254,10 @@ def build_brand_files(
                 image_postprocess.render_logo_full(mark, site_name, font_path=font_path)
             ),
         }
+        for theme in ("light", "dark"):
+            lockup = variants.get(f"lockup_{theme}_png")
+            if lockup is not None:
+                files[KIT_ZIP_NAMES[f"lockup_{theme}_png"]] = lockup.read_bytes()
         favicons = image_postprocess.make_favicons(mark)
         files["favicon.png"] = favicons["favicon-48.png"]
         files.update(favicons)
@@ -198,7 +271,27 @@ def build_brand_files(
         return {}
 
 
-def _transform_html(text: str, placeholders: dict, facts: dict, add_icon_links: bool) -> str:
+def redesign_brand_files(
+    project_root: Path, logo_path: Path | None, logo_variants: dict[str, Path] | None = None
+) -> dict[str, bytes]:
+    """A redesign's ZIP extras (T10.7b): the applied AI logo's kit, every
+    file inside brand/ (the site's own files and root are never touched).
+    {} without an applied AI logo, so the ZIP stays exactly as before."""
+    if logo_path is None:
+        return {}
+    blueprint = None
+    try:
+        path = project_root / "blueprint" / "blueprint.json"
+        blueprint = BlueprintDocument.model_validate(json.loads(path.read_text(encoding="utf-8")))
+    except Exception:
+        pass  # only the site name (manifest, PNG lockup) comes from it
+    files = build_brand_files(project_root, blueprint, logo_path, logo_variants)
+    return {name if name.startswith("brand/") else f"brand/{name}": data for name, data in files.items()}
+
+
+def _transform_html(
+    text: str, placeholders: dict, facts: dict, add_icon_links: bool, icon_links: str = FAVICON_LINKS
+) -> str:
     if placeholders["phones"] or placeholders["emails"]:
         lowered = text.lower()
         if "tel:" in lowered or "mailto:" in lowered:
@@ -208,13 +301,18 @@ def _transform_html(text: str, placeholders: dict, facts: dict, add_icon_links: 
     if add_icon_links and not _ICON_LINK_RE.search(text):
         match = _HEAD_CLOSE_RE.search(text)
         if match:
-            text = text[: match.start()] + FAVICON_LINKS + text[match.start():]
+            text = text[: match.start()] + icon_links + text[match.start():]
     return text
 
 
-def prepare_new_site_zip(project_root: Path, output_dir: Path, logo_path: Path | None = None) -> NewSiteZip | None:
+def prepare_new_site_zip(
+    project_root: Path,
+    output_dir: Path,
+    logo_path: Path | None = None,
+    logo_variants: dict[str, Path] | None = None,
+) -> NewSiteZip | None:
     """None for a redesign (or unreadable metadata.json): build the ZIP
-    exactly as before. `logo_path`: see build_brand_files."""
+    exactly as before. `logo_path`, `logo_variants`: see build_brand_files."""
     if not is_new_site(project_root):
         return None
     blueprint = _load_blueprint(project_root)
@@ -224,10 +322,13 @@ def prepare_new_site_zip(project_root: Path, output_dir: Path, logo_path: Path |
     else:
         placeholders, facts = {"phones": set(), "emails": set()}, {"phones": set(), "emails": set()}
     extra_files = {CHECKLIST_NAME: render_checklist(blueprint).encode("utf-8")}
-    brand_files = build_brand_files(project_root, blueprint, logo_path)
+    brand_files = build_brand_files(project_root, blueprint, logo_path, logo_variants)
     extra_files.update(brand_files)
     # Icon links only point at files that will really be in the ZIP root.
-    add_icon_links = "favicon.png" in brand_files and not (output_dir / "favicon.png").exists()
+    icon_file, icon_links = (
+        ("favicon.ico", SVG_KIT_ICON_LINKS) if "favicon.ico" in brand_files else ("favicon.png", FAVICON_LINKS)
+    )
+    add_icon_links = icon_file in brand_files and not (output_dir / icon_file).exists()
 
     def transform(rel: str, data: bytes) -> bytes:
         path = PurePosixPath(rel)
@@ -240,7 +341,7 @@ def prepare_new_site_zip(project_root: Path, output_dir: Path, logo_path: Path |
         except UnicodeDecodeError:
             return data
         try:
-            new_text = _transform_html(text, placeholders, facts, add_icon_links and len(path.parts) == 1)
+            new_text = _transform_html(text, placeholders, facts, add_icon_links and len(path.parts) == 1, icon_links)
         except Exception:
             logger.warning(
                 "New-site ZIP: page cleanup failed, page shipped as-is",

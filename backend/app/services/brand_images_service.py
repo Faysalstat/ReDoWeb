@@ -10,7 +10,10 @@ Candidate ids are looked up within one (project, tier): a passed candidate
 of a succeeded row. If an id repeats across runs the newest run wins.
 """
 
+import threading
 import uuid
+from collections import OrderedDict
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -22,6 +25,7 @@ from ..models.brand_image_selection import LOGO_THEME_AUTO, LOGO_THEMES
 from . import brand_swap_service, cost_settings_service, tier_actions_service
 from .brand_swap_service import CANDIDATES_DIR, SWAP_ROLES, BrandSwapError
 from .draft_service import valid_candidate_id
+from .new_site_zip import is_new_site
 from .project_deletion_service import is_project_busy
 from .storage_cleanup_service import has_recent_running_job
 
@@ -224,33 +228,114 @@ def set_logo_display(
     return row
 
 
-def logo_display_state(project_root: Path, tier: str, row: BrandImageSelection | None) -> dict:
-    """GET brand-images' additive `logo_display`: the saved prefs plus what
-    null / auto resolve to now (brand_swap_service.logo_context)."""
+# GET brand-images' logo_display context, per (project root, tier):
+# (stats signature, (show_name_default, auto theme)). In-process, bounded.
+_DISPLAY_CACHE: "OrderedDict[tuple[str, str], tuple[tuple, tuple[bool, str]]]" = OrderedDict()
+_DISPLAY_CACHE_LOCK = threading.Lock()
+_DISPLAY_CACHE_MAX = 256
+
+
+def _display_signature(project_root: Path, tier: str, row: BrandImageSelection | None) -> tuple:
+    """What logo_context reads, as stats only (no file contents): the tier's
+    html/css, metadata.json, blueprint.json, brand_assets/, and the row's
+    stored originals and version (bumped by every apply)."""
+    root = Path(project_root)
+    files: list[Path] = [root / "metadata.json", root / "blueprint" / "blueprint.json"]
+    site = root / "generated" / tier
+    if site.is_dir():
+        files += [p for p in site.rglob("*") if p.suffix.lower() in (".html", ".css")]
+    if (root / "brand_assets").is_dir():
+        files += list((root / "brand_assets").iterdir())
+    stats = []
+    for p in sorted(files):
+        try:
+            st = p.stat()
+        except OSError:
+            continue
+        stats.append((str(p), st.st_mtime_ns, st.st_size))
+    row_state = (row.original_ref, repr(row.details), row.version) if row is not None else None
+    return tuple(stats), row_state
+
+
+def _display_context(project_root: Path, tier: str, row: BrandImageSelection | None) -> tuple[bool, str]:
+    """(show_name_default, auto theme) from the pages (logo_context)."""
     try:
         context = brand_swap_service.logo_context(project_root, tier, row)
     except (BrandSwapError, OSError, ValueError):
-        context = None
+        return False, "light"
+    return context.show_name_default, context.theme
+
+
+def logo_display_state(
+    project_root: Path, tier: str, row: BrandImageSelection | None, *, run_active: bool = False
+) -> dict:
+    """GET brand-images' additive `logo_display`: the saved prefs plus what
+    null / auto resolve to now (brand_swap_service.logo_context).
+
+    The poll runs every few seconds, so (T10.7b) the parsed context is
+    cached in-process by file stats + the row's stored originals, and while
+    an image run is active (`run_active`) no page is read at all: the
+    tier's last known context, or the no-page defaults (a new site's name
+    on, light) when there is none."""
+    key = (str(Path(project_root)), tier)
+    if run_active:
+        with _DISPLAY_CACHE_LOCK:
+            cached = _DISPLAY_CACHE.get(key)
+        context = cached[1] if cached is not None else (is_new_site(Path(project_root)), "light")
+    else:
+        signature = _display_signature(project_root, tier, row)
+        with _DISPLAY_CACHE_LOCK:
+            cached = _DISPLAY_CACHE.get(key)
+        if cached is not None and cached[0] == signature:
+            context = cached[1]
+        else:
+            context = _display_context(project_root, tier, row)
+            with _DISPLAY_CACHE_LOCK:
+                _DISPLAY_CACHE[key] = (signature, context)
+                _DISPLAY_CACHE.move_to_end(key)
+                while len(_DISPLAY_CACHE) > _DISPLAY_CACHE_MAX:
+                    _DISPLAY_CACHE.popitem(last=False)
     show = row.logo_show_name if row is not None else None
     theme = (row.logo_theme if row is not None else None) or LOGO_THEME_AUTO
-    default = context.show_name_default if context else False
-    resolved = theme if theme != LOGO_THEME_AUTO else (context.theme if context else "light")
+    default, auto = context
+    resolved = theme if theme != LOGO_THEME_AUTO else auto
     return {"show_name": show, "show_name_default": default, "theme": theme, "theme_resolved": resolved}
 
 
-def applied_logo_file(db: Session, project_root: Path, project_id: uuid.UUID, tier: str) -> Path | None:
-    """The tier's applied logo candidate file, for the new-site ZIP's brand/
-    folder (FR-P2-49: the ZIP follows the choice). Without a
-    brand_candidates/{tier}/ folder nothing can be applied, so it returns
-    None before any DB call (every redesign without an image run)."""
+@dataclass(frozen=True)
+class AppliedLogo:
+    """The tier's applied logo candidate: its file (the symbol PNG or the
+    image engine's logo) and its kit files by `variants` key, each resolved
+    inside brand_candidates/{tier}/ (brand_swap_service.candidate_kit_files)."""
+
+    path: Path
+    variants: dict[str, Path] = field(default_factory=dict)
+
+
+def applied_logo(db: Session, project_root: Path, project_id: uuid.UUID, tier: str) -> AppliedLogo | None:
+    """The tier's applied logo candidate with its kit, for the ZIP's brand/
+    folder (FR-P2-49: the ZIP follows the choice; T10.7b: the kit). Without
+    a brand_candidates/{tier}/ folder nothing can be applied, so it returns
+    None before any DB call (every project without an image run)."""
     if not (Path(project_root) / CANDIDATES_DIR / tier).is_dir():
         return None
     row = tier_selections(db, project_id, tier).get("logo")
     if row is None or row.candidate_id is None or row.batch_id is None:
         return None
+    batch = db.get(ImageBatch, row.batch_id)
     try:
-        return brand_swap_service.resolve_candidate_path(
-            Path(project_root), db.get(ImageBatch, row.batch_id), row.candidate_id, tier=tier, role="logo"
+        path = brand_swap_service.resolve_candidate_path(
+            Path(project_root), batch, row.candidate_id, tier=tier, role="logo"
         )
     except BrandSwapError:
         return None
+    variants = brand_swap_service.candidate_kit_files(
+        Path(project_root), tier, brand_swap_service.candidate_variants(batch, row.candidate_id)
+    )
+    return AppliedLogo(path=path, variants=variants)
+
+
+def applied_logo_file(db: Session, project_root: Path, project_id: uuid.UUID, tier: str) -> Path | None:
+    """The applied logo candidate's file only (see applied_logo)."""
+    logo = applied_logo(db, project_root, project_id, tier)
+    return logo.path if logo is not None else None

@@ -359,10 +359,15 @@ def _generate(
 def _run_role(role: str, brief, *, engine: str | None = None, logo_brief=None, **kw):
     """One role's batch in a pool thread, its lines tagged with the role.
     The logo goes to the SVG agent when engine == "svg"; the image engine's
-    logos get the Pillow lockup with the brief's brand name added."""
+    logos get the Pillow lockup with the brief's brand name added, and
+    their prompt takes the logo brief's name (context) and idea (T10.7b)."""
     with log_context.scope(role=role):
         if role == "logo" and engine == cost_settings_service.LOGO_ENGINE_SVG:
             return logo_agent.run_svg_logo_batch(logo_brief, **kw)
+        if role == "logo" and logo_brief is not None:
+            brief = image_agent.with_logo_brief(
+                brief, brand_name=logo_brief.brand_name, logo_idea=logo_brief.logo_idea
+            )
         result = image_agent.run_batch(role, brief, **kw)
         if role == "logo" and logo_brief is not None:
             image_agent.add_raster_lockups(result, kw["project_root"], logo_brief.brand_name, brief.heading_font)

@@ -160,13 +160,14 @@ def _response(db: Session, project: Project, tier: str) -> BrandImagesResponse:
     batches = brand_images_service.tier_batches(db, project.id, tier)
     selections = brand_images_service.tier_selections(db, project.id, tier)
     newest = max((b.run_number or 0 for b in batches), default=0)
+    # A crashed worker's stale row is not active (display only; start_run
+    # marks it failed), so the user can start a new run.
+    run_active = any(image_credit_service.is_active(b) for b in batches)
     return BrandImagesResponse(
         project_id=str(project.id),
         tier=tier,
         status=tier_actions_service.brand_images_status([b for b in batches if (b.run_number or 0) == newest]),
-        # A crashed worker's stale row is not active (display only; start_run
-        # marks it failed), so the user can start a new run.
-        run_active=any(image_credit_service.is_active(b) for b in batches),
+        run_active=run_active,
         next_run_credits=quote.credits,
         next_run_included=quote.included,
         v=brand_images_service.preview_version(selections.values()),
@@ -185,7 +186,9 @@ def _response(db: Session, project: Project, tier: str) -> BrandImagesResponse:
         ],
         runs=_runs(project, tier, batches),
         logo_display=LogoDisplayState(
-            **brand_images_service.logo_display_state(_project_root(project), tier, selections.get("logo"))
+            **brand_images_service.logo_display_state(
+                _project_root(project), tier, selections.get("logo"), run_active=run_active
+            )
         ),
     )
 

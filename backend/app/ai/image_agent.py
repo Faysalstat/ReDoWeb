@@ -38,7 +38,7 @@ import re
 import tempfile
 import unicodedata
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Literal
 
@@ -71,6 +71,7 @@ MAX_SERVICE_CHARS = 60
 MAX_SERVICES = 6
 MAX_MOOD_CHARS = 80
 MAX_SUBJECT_CHARS = 120
+MAX_LOGO_IDEA_CHARS = 300  # = logo_svg.prompts.MAX_IDEA_CHARS / the logo brief's cap
 MAX_QC_NOTES_CHARS = 200
 MAX_QC_ERROR_CHARS = 300
 
@@ -138,6 +139,7 @@ class ImageBrief:
     allow_people: bool
     heading_font: str = ""  # for render_logo_full, not used in prompts
     about: str = ""  # for section subjects
+    logo_idea: str = ""  # the saved logo brief's idea (logo prompt only, T10.7b)
 
 
 def _pick_style_card(explicit: str | None, tone: str) -> str:
@@ -280,6 +282,18 @@ def fixed_clauses(role: str, *, allow_people: bool) -> list[str]:
     return clauses
 
 
+def with_logo_brief(brief: ImageBrief, *, brand_name: str | None, logo_idea: str | None) -> ImageBrief:
+    """The image engine's logo brief (T10.7b, FR-P2-56): the saved brand
+    name replaces the blueprint's as context (the prompt never asks to draw
+    it; LOGO_NO_TEXT_CLAUSE stays) and the saved logo idea is added, both
+    sanitised and capped. An empty name keeps the blueprint's."""
+    return replace(
+        brief,
+        name=sanitize_text(brand_name, MAX_NAME_CHARS) or brief.name,
+        logo_idea=sanitize_text(logo_idea, MAX_LOGO_IDEA_CHARS),
+    )
+
+
 def build_prompt(role: str, brief: ImageBrief, *, subject: str | None = None) -> str:
     """One image prompt. User-derived text first, fixed clauses last."""
     if role not in ROLES:
@@ -289,6 +303,9 @@ def build_prompt(role: str, brief: ImageBrief, *, subject: str | None = None) ->
             f"Design an original logo symbol for {_business_phrase(brief)}. "
             f"Mood: {brief.mood}. Use at most two flat colours from this palette: {palette_text(brief)}."
         )
+        idea = sanitize_text(brief.logo_idea, MAX_LOGO_IDEA_CHARS)
+        if idea:
+            body += f' The owner\'s idea for the symbol: "{idea}".'
     elif role == "hero":
         body = (
             f"Style: {build_style_block(brief)}. "

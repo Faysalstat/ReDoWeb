@@ -19,7 +19,9 @@ Steps (each text call is capped by `max_tokens` and a per-call timeout):
    on white (image_agent.qc_candidate / passes, unchanged);
 6. kit for passers: symbol SVG + PNG, lockup light/dark SVG + PNG
    (build_lockup with the exact brand name and the heading font; a
-   LockupError keeps the symbol only), black/white symbol variants.
+   LockupError, SvgRenderError or SvgRejected keeps the symbol only),
+   black/white symbol variants. A failed file write removes that
+   candidate's files and drops it.
 
 Usage: concepts + builds + revisions add up into `generation_usage` (the
 run task logs it as purpose="image_generation" under the logo model, FR-P2-67),
@@ -243,19 +245,37 @@ def _build_steps(out: _Outcome, brief: prompts.LogoBrief, *, model: str, qc_mode
             files[f"{cid}-lockup-{theme}.svg"], files[f"{cid}-lockup-{theme}.png"] = svg_text, lockup_png
             variants[f"lockup_{theme}_svg"] = f"{cid}-lockup-{theme}.svg"
             variants[f"lockup_{theme}_png"] = f"{cid}-lockup-{theme}.png"
-    except LockupError:
-        # Empty name or a glyph no bundled font has: keep the symbol only.
-        # The message names the missing characters (brief text): not logged.
+    except (LockupError, SvgRenderError, SvgRejected, ValueError) as exc:
+        # Empty name or a glyph no bundled font has, or the lockup didn't
+        # sanitise / render (T10.7b): keep the symbol only. The message can
+        # name the missing characters (brief text): never logged.
         for key in [k for k in variants if k.startswith("lockup_")]:
             files.pop(variants.pop(key), None)
         logger.warning("svg logo kept symbol-only: lockup could not be built",
-                       extra={"event": "image_gen.lockup_skipped", "role": "logo", "slot": slot})
-    for name, svg_text in symbol_variants(clean).items():
-        files[f"{cid}-{name}.svg"] = svg_text
-        variants[f"{name}_svg"] = f"{cid}-{name}.svg"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    for name, data in files.items():
-        _write(out_dir, name, data)
+                       extra={"event": "image_gen.lockup_skipped", "role": "logo", "slot": slot,
+                              "reason": type(exc).__name__})
+    try:
+        mono = {f"{cid}-{name}.svg": (f"{name}_svg", svg_text) for name, svg_text in symbol_variants(clean).items()}
+    except (SvgRejected, ValueError) as exc:
+        mono = {}  # the black / white variants are extras: the candidate stays
+        logger.warning("svg logo variants skipped", extra={"event": "image_gen.variants_skipped", "role": "logo",
+                                                           "slot": slot, "reason": type(exc).__name__})
+    for filename, (key, svg_text) in mono.items():
+        files[filename] = svg_text
+        variants[key] = filename
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        for name, data in files.items():
+            _write(out_dir, name, data)
+    except (OSError, ValueError) as exc:
+        # A write failed mid-candidate: remove this candidate's files (also
+        # a half-written one), so no orphan kit is left behind.
+        for name in files:
+            try:
+                (out_dir / name).unlink(missing_ok=True)
+            except OSError:
+                pass
+        return reject(attempt, "write", f"candidate files could not be written ({type(exc).__name__})")
     out.candidate = Candidate(
         id=cid, role="logo", path=f"{rel_base}/{cid}.png", slot=slot, attempt=attempt, qc=qc_dict,
         variants={k: f"{rel_base}/{v}" for k, v in variants.items()}, concept=concept,

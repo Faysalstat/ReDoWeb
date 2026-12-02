@@ -213,6 +213,56 @@ def test_lockup_error_keeps_symbol_only(tmp_path, monkeypatch, caplog):
     assert len(skipped) == 3 and not any("glyph" in r.getMessage() for r in skipped)
 
 
+@pytest.mark.parametrize("error", ["render", "rejected"])
+def test_lockup_render_or_sanitise_failure_keeps_symbol_only(tmp_path, monkeypatch, error):
+    """T10.7b: SvgRenderError / SvgRejected from the lockup step keep the
+    symbol-only candidate instead of failing the slot."""
+    from app.ai.logo_svg.render import SvgRenderError
+    from app.ai.logo_svg.sanitize import SvgRejected
+
+    def broken(*a, **kw):
+        raise SvgRenderError("resvg failed") if error == "render" else SvgRejected("too big")
+
+    monkeypatch.setattr(agent, "build_lockup", broken)
+    result = run(tmp_path, FakeChat())
+    assert result.passed_count == 3 and result.rejected == []
+    for c in result.candidates:
+        assert set(c.variants) == {"symbol_png", "symbol_svg", "black_svg", "white_svg"}
+        assert all((tmp_path / p).is_file() for p in c.variants.values())
+    assert not list((tmp_path / REL).glob("*lockup*"))
+
+
+def test_variant_failure_keeps_the_candidate_without_variants(tmp_path, monkeypatch):
+    from app.ai.logo_svg.sanitize import SvgRejected
+
+    def broken(*a, **kw):
+        raise SvgRejected("bad")
+
+    monkeypatch.setattr(agent, "symbol_variants", broken)
+    result = run(tmp_path, FakeChat())
+    assert result.passed_count == 3
+    for c in result.candidates:
+        assert "black_svg" not in c.variants and "lockup_light_svg" in c.variants
+
+
+def test_write_failure_leaves_no_partial_files(tmp_path, monkeypatch):
+    real_write = agent._write
+    written = []
+
+    def flaky(out_dir, name, data):
+        if "-lockup-dark.png" in name:  # mid-candidate, after a few files
+            (out_dir / name).write_bytes(b"half")
+            raise OSError("disk full")
+        written.append(name)
+        real_write(out_dir, name, data)
+
+    monkeypatch.setattr(agent, "_write", flaky)
+    result = run(tmp_path, FakeChat())
+    assert result.passed_count == 0 and written
+    assert {r["stage"] for r in result.rejected} == {"write"}
+    assert list((tmp_path / REL).iterdir()) == []
+
+
 # --- concepts ---------------------------------------------------------------------------------
 
 

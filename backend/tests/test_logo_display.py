@@ -229,6 +229,34 @@ def test_new_site_dark_header_light_footer_uses_the_light_stable_name(new_site):
     assert _snapshot(root) == before
 
 
+def test_identical_header_and_footer_wordmarks_each_get_their_own_theme(new_site):
+    """T10.7b: byte-identical wordmarks on different backgrounds are applied
+    by position, so the dark footer gets the dark lockup; Original exact."""
+    root = new_site
+    mark = '<span class="brand" data-rdw="logo">Acme &amp; Sons</span>'
+    page = (f'<html><head></head><body><header class="bg-white">{mark}<nav>x</nav></header><main>Hi</main>'
+            f'<footer class="bg-gray-900">{mark}</footer><aside>{mark}</aside></body></html>')
+    _write(root / "generated" / "pro" / "index.html", page)
+    before = _snapshot(root)
+    symbol, variants = _kit(root)
+    sel = _sel()
+    swap.apply_selection(root, sel, symbol, variants)
+    html = (root / "generated" / "pro" / "index.html").read_text()
+    light = '<span class="brand" data-rdw="logo"><img src="images/brand-logo.png" alt="Acme &amp; Sons"'
+    dark = '<span class="brand" data-rdw="logo"><img src="images/brand-logo-dark.png" alt="Acme &amp; Sons"'
+    header, rest = html.split("</header>")
+    footer, aside = rest.split("</footer>")
+    assert light in header and dark in footer and light in aside
+    assert html.count('data-rdw-swap="logo-name"') == 3 and "Acme &amp; Sons</span>" not in html
+    swap.restore_original(root, sel)
+    assert _snapshot(root) == before
+    # Again after a switch back and forth (the journal holds both edits).
+    swap.apply_selection(root, sel, symbol, variants)
+    swap.apply_selection(root, sel, symbol, variants)
+    swap.restore_original(root, sel)
+    assert _snapshot(root) == before
+
+
 def test_reserialised_copy_gets_the_wordmark_text_back(new_site):
     root = new_site
     symbol, variants = _kit(root)
