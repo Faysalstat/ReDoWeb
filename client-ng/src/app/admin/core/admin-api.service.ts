@@ -49,6 +49,8 @@ import {
   AdminModelSettingResponse,
   AdminImageModelUpdateRequest,
   AdminImageQcModelUpdateRequest,
+  AdminLogoModelResponse,
+  AdminLogoModelUpdateRequest,
 } from './admin-api.models';
 
 const ADMIN_BASE = `${API_BASE_URL}/api/v1/admin`;
@@ -193,6 +195,14 @@ export class AdminApiService {
 
   updateImageQcModel(body: AdminImageQcModelUpdateRequest): Observable<AdminModelSettingResponse> {
     return this.http.put<AdminModelSettingResponse>(`${ADMIN_BASE}/model-config/image-qc-model`, body);
+  }
+
+  getLogoModel(): Observable<AdminLogoModelResponse> {
+    return this.http.get<AdminLogoModelResponse>(`${ADMIN_BASE}/model-config/logo-model`);
+  }
+
+  updateLogoModel(body: AdminLogoModelUpdateRequest): Observable<AdminLogoModelResponse> {
+    return this.http.put<AdminLogoModelResponse>(`${ADMIN_BASE}/model-config/logo-model`, body);
   }
 
   // -- Prompt templates -------------------------------------------------

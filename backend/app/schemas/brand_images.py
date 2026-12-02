@@ -72,6 +72,10 @@ class BrandImagesResponse(BaseModel):
     # T10.7 (additive): the logo's "Show name in logo" / Auto-Light-Dark
     # prefs and what null / auto resolve to for this tier right now.
     logo_display: LogoDisplayState | None = None
+    # T10.5 (additive): whether a run makes a hero image
+    # (`hero_generation_enabled`, FR-P2-59). Off -> the panel hides the Hero
+    # row and says "Generate logo".
+    hero_enabled: bool = True
 
 
 class LogoDisplayRequest(BaseModel):

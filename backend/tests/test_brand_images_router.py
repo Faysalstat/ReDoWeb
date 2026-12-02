@@ -258,6 +258,21 @@ def test_list_with_no_run_quotes_the_included_run(env, client):
     assert body["runs"] == []
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+def test_get_reports_whether_the_hero_is_generated(env, client, monkeypatch, enabled):
+    # T10.5 (additive): the panel hides the Hero row while the hero is off.
+    from app.services import cost_settings_service
+
+    monkeypatch.setattr(cost_settings_service, "get_hero_generation_enabled", lambda db=None: enabled)
+    _purchase(env)
+    assert client.get(BASE).json()["hero_enabled"] is enabled
+
+
+def test_get_hero_enabled_follows_the_default_off_setting(env, client):
+    _purchase(env)
+    assert client.get(BASE).json()["hero_enabled"] is False
+
+
 # --- serve ------------------------------------------------------------------------
 
 

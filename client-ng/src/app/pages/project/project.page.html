@@ -425,6 +425,7 @@
               <app-brand-images-panel
                 [projectId]="s.project_id"
                 [tier]="gen.tier"
+                [kind]="s.kind"
                 (previewChanged)="onBrandPreviewChanged($event.tier, $event.v)"
               />
             }

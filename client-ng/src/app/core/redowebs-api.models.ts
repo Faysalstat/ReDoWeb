@@ -470,6 +470,43 @@ export interface BrandImagesResponse {
   selections: BrandImageSelectionState[];
   /** Newest first. */
   runs: BrandImageRun[];
+  /** T10.7: the logo's "Show name in logo" / Auto-Light-Dark prefs. */
+  logo_display?: LogoDisplayState | null;
+  /** T10.5: false while the admin has hero generation off -- runs make
+   * logos only. Missing (older backend) counts as on. */
+  hero_enabled?: boolean;
+}
+
+export type LogoTheme = 'auto' | 'light' | 'dark';
+
+export interface LogoDisplayState {
+  /** null = the smart default (`show_name_default`). */
+  show_name?: boolean | null;
+  show_name_default: boolean;
+  theme: LogoTheme;
+  /** What `auto` resolves to for this tier right now. */
+  theme_resolved: 'light' | 'dark';
+}
+
+/** PUT .../brand-images/logo-display body. */
+export interface LogoDisplayRequest {
+  show_name: boolean | null;
+  theme: LogoTheme;
+}
+
+/** GET/PUT /projects/{id}/logo-brief (per project, any purchased tier). */
+export interface LogoBriefResponse {
+  brand_name: string;
+  logo_idea?: string | null;
+  /** False while nothing is saved: the fields are the blueprint pre-fill. */
+  saved: boolean;
+  suggested_brand_name: string;
+  suggested_logo_idea?: string | null;
+}
+
+export interface LogoBriefRequest {
+  brand_name: string;
+  logo_idea: string | null;
 }
 
 /** POST .../brand-images (start a run): `quoted_credits` is 0 for the

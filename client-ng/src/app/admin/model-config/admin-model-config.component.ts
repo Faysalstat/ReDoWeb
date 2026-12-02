@@ -1,12 +1,17 @@
 import { DatePipe } from '@angular/common';
-import { Component, OnInit, signal } from '@angular/core';
+import { Component, OnInit, computed, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 
 import { BadgeComponent } from '../ui/badge/badge.component';
 import { ButtonComponent } from '../ui/button/button.component';
 import { SpinnerComponent } from '../ui/spinner/spinner.component';
 import { AdminApiService } from '../core/admin-api.service';
-import { AdminModelSettingResponse, AdminTierModelRow, AdminVisionModelResponse } from '../core/admin-api.models';
+import {
+  AdminLogoModelResponse,
+  AdminModelSettingResponse,
+  AdminTierModelRow,
+  AdminVisionModelResponse,
+} from '../core/admin-api.models';
 
 /** Per-tier generation-model override (Tier.generation_model) and the one
  * shared vision/review model (AIModelSetting keyed "vision_model", used by
@@ -37,6 +42,12 @@ export class AdminModelConfigComponent implements OnInit {
   readonly imageQcDraft = signal('');
   readonly savingImage = signal(false);
   readonly savingImageQc = signal(false);
+  readonly logoModel = signal<AdminLogoModelResponse | null>(null);
+  readonly logoDraft = signal('');
+  readonly savingLogo = signal(false);
+  readonly logoEffective = computed(() =>
+    Object.entries(this.logoModel()?.effective_model_by_tier ?? {}).map(([tier, model]) => ({ tier, model })),
+  );
 
   constructor(private readonly api: AdminApiService) {}
 
@@ -132,6 +143,25 @@ export class AdminModelConfigComponent implements OnInit {
     });
   }
 
+  saveLogoModel(): void {
+    const value = this.logoDraft().trim();
+    this.errorMessage.set('');
+    this.savedMessage.set('');
+    this.savingLogo.set(true);
+    this.api.updateLogoModel({ model_name: value || null }).subscribe({
+      next: (res) => {
+        this.savingLogo.set(false);
+        this.logoModel.set(res);
+        this.logoDraft.set(res.model_name ?? '');
+        this.savedMessage.set(value ? 'Saved logo model.' : "Logos now use each tier's generation model.");
+      },
+      error: () => {
+        this.savingLogo.set(false);
+        this.errorMessage.set('Failed to save logo model.');
+      },
+    });
+  }
+
   private load(): void {
     this.loading.set(true);
     this.errorMessage.set('');
@@ -166,6 +196,12 @@ export class AdminModelConfigComponent implements OnInit {
       next: (res) => {
         this.imageQcModel.set(res);
         this.imageQcDraft.set(res.model_name ?? '');
+      },
+    });
+    this.api.getLogoModel().subscribe({
+      next: (res) => {
+        this.logoModel.set(res);
+        this.logoDraft.set(res.model_name ?? '');
       },
     });
   }

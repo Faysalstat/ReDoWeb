@@ -20,6 +20,9 @@ import {
   GenerationApprovalResponse,
   GenerationResponse,
   IndustriesResponse,
+  LogoBriefRequest,
+  LogoBriefResponse,
+  LogoDisplayRequest,
   NewSiteAnswers,
   ProjectListItem,
   ProjectStatusResponse,
@@ -315,6 +318,28 @@ export class RedoWebsApiService {
       role,
       candidate_id: candidateId,
     });
+  }
+
+  /** "Show name in logo" (null = smart default) and Auto / Light / Dark;
+   * re-applies the current logo and bumps `v`. Free; 409 while a build is
+   * still writing. */
+  setLogoDisplay(projectId: string, tier: string, body: LogoDisplayRequest): Observable<BrandImagesResponse> {
+    return this.http.put<BrandImagesResponse>(`${this.brandImagesUrl(projectId, tier)}/logo-display`, body);
+  }
+
+  /** The project's logo brief (saved, or the blueprint pre-fill). 403 when
+   * no tier is bought. */
+  getLogoBrief(projectId: string): Observable<LogoBriefResponse> {
+    return this.http.get<LogoBriefResponse>(this.logoBriefUrl(projectId));
+  }
+
+  /** Saves the logo brief (free; 422 on a bad name/idea, 429 when rate-limited). */
+  saveLogoBrief(projectId: string, body: LogoBriefRequest): Observable<LogoBriefResponse> {
+    return this.http.put<LogoBriefResponse>(this.logoBriefUrl(projectId), body);
+  }
+
+  private logoBriefUrl(projectId: string): string {
+    return `${API_BASE_URL}/api/v1/projects/${encodeURIComponent(projectId)}/logo-brief`;
   }
 
   private brandImagesUrl(projectId: string, tier: string): string {

@@ -92,5 +92,29 @@
         <span class="sub">Effective: {{ qc.effective_model_name }}{{ qc.model_name ? '' : ' (default)' }}</span>
       </div>
     }
+
+    <h2 class="display" style="font-size: 20px; margin-top: calc(1.5 * var(--leading))">Logo model</h2>
+    <p class="sub">Draws SVG logos (logo engine "SVG"). Leave blank to use each tier's generation model.</p>
+    @if (logoModel(); as lm) {
+      <div class="row" style="gap: var(--space-2); margin-top: var(--space-3); flex-wrap: wrap">
+        <input
+          class="input"
+          type="text"
+          placeholder="leave blank to use the tier's generation model"
+          maxlength="128"
+          style="width: 280px"
+          [ngModel]="logoDraft()"
+          (ngModelChange)="logoDraft.set($event)"
+        />
+        <button type="button" appButton variant="primary" [disabled]="savingLogo()" (click)="saveLogoModel()">
+          {{ savingLogo() ? 'Saving…' : 'Save' }}
+        </button>
+      </div>
+      <p class="sub" style="margin: var(--space-2) 0 0">
+        @for (entry of logoEffective(); track entry.tier) {
+          <span style="display: block">Effective for {{ entry.tier }}: {{ entry.model }}{{ lm.model_name ? '' : ' (generation model)' }}</span>
+        }
+      </p>
+    }
   }
 </div>

@@ -360,6 +360,20 @@ export interface AdminImageQcModelUpdateRequest {
   model_name: string | null;
 }
 
+/** logo_model (FR-P2-67): null = no override, each tier uses its own
+ * generation model; `effective_model_by_tier` is what a logo run uses. */
+export interface AdminLogoModelResponse {
+  model_name: string | null;
+  effective_model_by_tier: Record<string, string>;
+  updated_at: string | null;
+  updated_by_admin_id: string | null;
+}
+
+/** null or "" clears the override. */
+export interface AdminLogoModelUpdateRequest {
+  model_name: string | null;
+}
+
 // -- Prompt templates -----------------------------------------------------
 
 export interface AdminPromptTemplateRow {
@@ -406,13 +420,32 @@ export interface AdminPhase2SettingsResponse {
   draft_expiry_days: AdminCostSettingResponse;
   allow_people_in_images: AdminBoolSettingResponse;
   image_cost_estimate_usd: AdminCostSettingResponse;
+  /** FR-P2-59: off by default (runs make logos only). */
+  hero_generation_enabled: AdminBoolSettingResponse;
+  /** FR-P2-60. */
+  logo_engine: AdminLogoEngineSettingResponse;
 }
 
-export type AdminPhase2NumericKey = Exclude<keyof AdminPhase2SettingsResponse, 'allow_people_in_images'>;
+export type AdminLogoEngine = 'svg' | 'image';
+
+export interface AdminLogoEngineSettingResponse {
+  value: AdminLogoEngine;
+  is_default: boolean;
+  updated_at: string | null;
+  updated_by_admin_id: string | null;
+}
+
+/** The numeric settings only: the bool and enum controls are kept out. */
+export type AdminPhase2NumericKey = Exclude<
+  keyof AdminPhase2SettingsResponse,
+  'allow_people_in_images' | 'hero_generation_enabled' | 'logo_engine'
+>;
 
 /** Partial update: only the keys sent change. */
 export type AdminPhase2SettingsUpdateRequest = Partial<Record<AdminPhase2NumericKey, number>> & {
   allow_people_in_images?: boolean;
+  hero_generation_enabled?: boolean;
+  logo_engine?: AdminLogoEngine;
 };
 
 // -- Earnings ---------------------------------------------------------------

@@ -41,6 +41,7 @@ from ..services import (
     brand_brief_service,
     brand_images_service,
     brand_swap_service,
+    cost_settings_service,
     image_credit_service,
     tier_actions_service,
 )
@@ -190,6 +191,7 @@ def _response(db: Session, project: Project, tier: str) -> BrandImagesResponse:
                 _project_root(project), tier, selections.get("logo"), run_active=run_active
             )
         ),
+        hero_enabled=cost_settings_service.get_hero_generation_enabled(db=db),
     )
 
 
