@@ -275,7 +275,7 @@ export class RedoWebsApiService {
     });
   }
 
-  // --- Phase 2 R2: post-purchase "Generate logo & hero" (purchased tier only) ---
+  // --- Phase 2 R2: post-purchase "Generate logo" (purchased tier only) ---
 
   /** Starts an image run on a purchased tier: the first run is included,
    * later ones cost credits (402 when the balance is too low, 409 while a
@@ -284,7 +284,7 @@ export class RedoWebsApiService {
     return this.http.post<BrandImageRunStartResponse>(this.brandImagesUrl(projectId, tier), {});
   }
 
-  /** Runs (newest first) with candidates, the current logo/hero selection,
+  /** Runs (newest first) with candidates, the current logo selection,
    * the next run's price and the preview's `v` token. */
   getBrandImages(projectId: string, tier: string): Observable<BrandImagesResponse> {
     return this.http.get<BrandImagesResponse>(this.brandImagesUrl(projectId, tier));
@@ -298,7 +298,7 @@ export class RedoWebsApiService {
     });
   }
 
-  /** The tier's Original logo / hero (owner only, needs the bearer token;
+  /** The tier's Original logo (owner only, needs the bearer token;
    * 404 when there is none) -- show it through an object URL. */
   getBrandOriginalBlob(projectId: string, tier: string, role: BrandImageRole): Observable<Blob> {
     return this.http.get(`${this.brandImagesUrl(projectId, tier)}/original/${encodeURIComponent(role)}`, {

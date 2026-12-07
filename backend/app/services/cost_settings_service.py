@@ -159,20 +159,15 @@ def get_image_cost_estimate_usd(db: Session | None = None) -> float:
     return max(0.0, float(_get_value(IMAGE_COST_ESTIMATE_USD_KEY, get_settings().image_cost_estimate_usd_default, db)))
 
 
-# Phase 2 R3/R4 (T10.1). cost_settings.value is a float, so the bool is
-# stored as 0/1 and the engine as a code: 0 = "svg", 1 = "image".
-HERO_GENERATION_ENABLED_KEY = "hero_generation_enabled"
+# Phase 2 R3/R4 (T10.1). cost_settings.value is a float, so the engine is
+# stored as a code: 0 = "svg", 1 = "image". (The `hero_generation_enabled`
+# setting was removed with AI hero generation, T11.1; an old row is no
+# longer read.)
 LOGO_ENGINE_KEY = "logo_engine"
 LOGO_ENGINE_SVG = "svg"
 LOGO_ENGINE_IMAGE = "image"
 LOGO_ENGINES = (LOGO_ENGINE_SVG, LOGO_ENGINE_IMAGE)
 _LOGO_ENGINE_CODES = {LOGO_ENGINE_SVG: 0.0, LOGO_ENGINE_IMAGE: 1.0}
-
-
-def get_hero_generation_enabled(db: Session | None = None) -> bool:
-    """Whether image runs make hero images (FR-P2-59). Off by default.
-    Stored as 0/1; any value >= 0.5 counts as on."""
-    return _get_value(HERO_GENERATION_ENABLED_KEY, get_settings().hero_generation_enabled_default, db) >= 0.5
 
 
 def get_logo_engine(db: Session | None = None) -> str:
@@ -204,7 +199,6 @@ PHASE2_SETTING_KEYS = (
     DRAFT_EXPIRY_DAYS_KEY,
     ALLOW_PEOPLE_IN_IMAGES_KEY,
     IMAGE_COST_ESTIMATE_USD_KEY,
-    HERO_GENERATION_ENABLED_KEY,
     LOGO_ENGINE_KEY,
 )
 

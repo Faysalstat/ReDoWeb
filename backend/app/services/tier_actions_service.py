@@ -171,10 +171,10 @@ def is_any_tier_purchased(db: Session, project: Project) -> bool:
 
 
 def brand_images_status(rows) -> ActionStatus:
-    """Generate logo & hero (PRD R2 FR-P2-46): the state of the newest run,
+    """Generate logo (PRD R2 FR-P2-46): the state of the newest run,
     given that run's image_batches rows. No rows -> none; a queued/running
     row -> running (unless stale: image_credit_service.display_status shows
-    a crashed worker's row as failed); a succeeded logo/hero row (a
+    a crashed worker's row as failed); a succeeded logo row (a
     candidate passed QC) -> succeeded; otherwise (failed / refused / empty,
     or only section images passed) -> failed."""
     from .image_credit_service import CHARGEABLE_ROLES, display_status  # imports this module
@@ -203,7 +203,7 @@ class TierActions:
     seo_status: ActionStatus
     seo_failure_reason: str | None
     seo_progress: dict | None = None
-    # Phase 2 R2 (additive): Generate logo & hero is offered on every
+    # Phase 2 R2 (additive): Generate logo is offered on every
     # purchased tier; the status is the newest image run's.
     brand_images_available: bool = False
     brand_images_status: ActionStatus = "none"

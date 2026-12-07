@@ -1,4 +1,4 @@
-"""DB side of switching a purchased tier's logo / hero (PRD-phase2 R2
+"""DB side of switching a purchased tier's logo (PRD-phase2 R2
 FR-P2-49/50/55; routers/brand_images.py). File edits are
 brand_swap_service's; this module finds candidates from image_batches rows
 (never from a client path), keeps the brand_image_selections row and takes
@@ -8,6 +8,11 @@ which releases both.
 
 Candidate ids are looked up within one (project, tier): a passed candidate
 of a succeeded row. If an id repeats across runs the newest run wins.
+
+AI hero generation was removed (T11.1, 2026-12-06): runs make the logo (+
+section images for new sites) only. Older `image_batches` /
+`brand_image_selections` rows with role "hero" stay in the DB and are
+ignored by the owner routes (run_batches) and the re-apply hook.
 """
 
 import threading
@@ -46,18 +51,27 @@ def section_count(db: Session, kind: str | None) -> int:
     return min(cost_settings_service.get_section_image_count(db=db), NEW_SITE_SECTION_SLOTS)
 
 
+# The roles a run can have. A legacy "hero" row (before T11.1) is not one.
+RUN_ROLES = ("logo", "section")
+
+
 def run_roles(db: Session, kind: str | None) -> list[str]:
-    """The image_batches roles of one run (FR-P2-47). No hero row while
-    `hero_generation_enabled` is off (FR-P2-59, the default): logo only,
-    plus sections for new sites."""
-    hero = ["hero"] if cost_settings_service.get_hero_generation_enabled(db=db) else []
-    return ["logo", *hero] + (["section"] if section_count(db, kind) > 0 else [])
+    """The image_batches roles of one run (FR-P2-47): the logo, plus
+    sections for new sites."""
+    return ["logo"] + (["section"] if section_count(db, kind) > 0 else [])
 
 
 def tier_batches(db: Session, project_id: uuid.UUID, tier: str) -> list[ImageBatch]:
-    """Every image_batches row of (project, tier), oldest run first."""
+    """Every image_batches row of (project, tier), oldest run first (the
+    admin view keeps legacy hero rows as history)."""
     rows = db.query(ImageBatch).filter(ImageBatch.project_id == project_id, ImageBatch.tier == tier).all()
     return sorted(rows, key=lambda r: (r.run_number or 0, r.created_at or datetime.min, str(r.id)))
+
+
+def run_batches(db: Session, project_id: uuid.UUID, tier: str) -> list[ImageBatch]:
+    """tier_batches without legacy hero rows: what the owner routes show,
+    serve and apply."""
+    return [row for row in tier_batches(db, project_id, tier) if row.role in RUN_ROLES]
 
 
 def tier_selections(db: Session, project_id: uuid.UUID, tier: str) -> dict[str, BrandImageSelection]:
@@ -147,7 +161,7 @@ def select(
 
     batch = path = None
     if candidate_id is not None:
-        batch, path = candidate_file(project_root, tier_batches(db, project.id, tier), candidate_id, tier=tier, role=role)
+        batch, path = candidate_file(project_root, run_batches(db, project.id, tier), candidate_id, tier=tier, role=role)
 
     row = (
         db.query(BrandImageSelection)

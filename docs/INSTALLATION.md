@@ -80,7 +80,7 @@ one office NAT don't share a bucket. The older limits (`REDOWEBS_RATE_LIMIT_AUTH
 
 | Variable | Default | Route |
 |---|---|---|
-| `REDOWEBS_RATE_LIMIT_IMAGE_RUN` | `5/minute;30/day` | `POST /projects/{id}/tiers/{tier}/brand-images` (start a logo & hero run) |
+| `REDOWEBS_RATE_LIMIT_IMAGE_RUN` | `5/minute;30/day` | `POST /projects/{id}/tiers/{tier}/brand-images` (start a logo run) |
 | `REDOWEBS_RATE_LIMIT_IMAGE_SELECT` | `60/minute` | `POST .../brand-images/select` |
 | `REDOWEBS_RATE_LIMIT_IMAGE_SERVE` | `240/minute` | `GET .../brand-images/{candidate_id}` and `GET /drafts/{id}/images/{candidate_id}` |
 | `REDOWEBS_RATE_LIMIT_DRAFT_SAVE` | `60/minute` | `PATCH /drafts/{id}` (wizard save on Next) |
@@ -100,7 +100,7 @@ wins and the env var is ignored.
 
 | Variable | Default | Notes |
 |---|---|---|
-| `REDOWEBS_IMAGE_MODEL` | `google/gemini-2.5-flash-image` | OpenRouter image model for Generate logo & hero |
+| `REDOWEBS_IMAGE_MODEL` | `google/gemini-2.5-flash-image` | OpenRouter image model for Generate logo (image engine) and new-site section images |
 | `REDOWEBS_IMAGE_QC_MODEL` | *(empty)* | Empty = use the vision model for the image quality check |
 | `REDOWEBS_IMAGE_REGEN_CREDITS_DEFAULT` | `2` | Credits per extra image run (the first run per purchased tier is included) |
 | `REDOWEBS_IMAGE_QC_MIN_SCORE_DEFAULT` | `3` | Minimum QC score (1–5) for a candidate to pass |

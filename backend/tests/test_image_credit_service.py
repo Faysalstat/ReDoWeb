@@ -125,7 +125,7 @@ def test_start_refuses_unpurchased_tier_and_writes_nothing(db, locks):
     user = _user(db, 10)
     project = _project(db, user, purchased=False)
     with pytest.raises(ics.TierNotPurchasedError):
-        ics.start_run(db, project=project, tier=TIER, user_id=user.id, roles=["logo", "hero"])
+        ics.start_run(db, project=project, tier=TIER, user_id=user.id, roles=["logo", "section"])
     assert db.query(ImageBatch).count() == 0
 
 
@@ -134,11 +134,11 @@ def test_run_1_included_no_ledger(db, locks):
     project = _project(db, user)
     assert ics.quote_run(db, project, TIER) == ics.RunQuote(run_number=1, included=True, credits=0)
 
-    quote = ics.start_run(db, project=project, tier=TIER, user_id=user.id, roles=["logo", "hero"])
+    quote = ics.start_run(db, project=project, tier=TIER, user_id=user.id, roles=["logo", "section"])
     db.commit()
     assert quote == ics.RunQuote(run_number=1, included=True, credits=0)
     rows = _rows(db, project, 1)
-    assert sorted(r.role for r in rows) == ["hero", "logo"]
+    assert sorted(r.role for r in rows) == ["logo", "section"]
     assert {(r.status, r.tier, r.quoted_credits, r.user_id) for r in rows} == {("queued", TIER, 0, user.id)}
 
     _finish(db, project, 1, "succeeded")
@@ -153,13 +153,13 @@ def test_run_1_included_no_ledger(db, locks):
 def test_run_2_charged_with_key_n2(db, locks):
     user = _user(db, 5)
     project = _project(db, user)
-    ics.start_run(db, project=project, tier=TIER, user_id=user.id, roles=["logo", "hero"])
+    ics.start_run(db, project=project, tier=TIER, user_id=user.id, roles=["logo", "section"])
     _finish(db, project, 1, "succeeded")
     ics.settle_run(db, project_id=project.id, tier=TIER, run_number=1, passed_count=2, now=NOW)
     db.commit()
 
     assert ics.quote_run(db, project, TIER) == ics.RunQuote(run_number=2, included=False, credits=2)
-    quote = ics.start_run(db, project=project, tier=TIER, user_id=user.id, roles=["logo", "hero"])
+    quote = ics.start_run(db, project=project, tier=TIER, user_id=user.id, roles=["logo", "section"])
     db.commit()
     assert quote == ics.RunQuote(run_number=2, included=False, credits=2)
     assert {r.quoted_credits for r in _rows(db, project, 2)} == {2}
@@ -174,7 +174,7 @@ def test_run_2_charged_with_key_n2(db, locks):
     assert _balance(db, user) == 3
     rows = _rows(db, project, 2)
     assert sum(r.charged_credits for r in rows) == 2
-    assert {r.role: r.charged_credits for r in rows} == {"logo": 2, "hero": 0}
+    assert {r.role: r.charged_credits for r in rows} == {"logo": 2, "section": 0}
     assert not any(r.is_free for r in rows)
 
     # A repeat settle is a no-op on the ledger.
@@ -188,7 +188,7 @@ def test_run_2_charged_with_key_n2(db, locks):
 def test_refused_or_empty_run_is_free_and_keeps_the_included_run(db, locks, status):
     user = _user(db, 5)
     project = _project(db, user)
-    ics.start_run(db, project=project, tier=TIER, user_id=user.id, roles=["logo", "hero"])
+    ics.start_run(db, project=project, tier=TIER, user_id=user.id, roles=["logo", "section"])
     _finish(db, project, 1, status)
     assert ics.settle_run(db, project_id=project.id, tier=TIER, run_number=1, passed_count=0, now=NOW) is None
     db.commit()
@@ -258,7 +258,7 @@ def test_insufficient_balance_at_settle_raises_and_writes_nothing(db, locks):
     ics.start_run(db, project=project, tier=TIER, user_id=user.id, roles=["logo"])
     _finish(db, project, 1, "succeeded")
     ics.settle_run(db, project_id=project.id, tier=TIER, run_number=1, passed_count=1, now=NOW)
-    ics.start_run(db, project=project, tier=TIER, user_id=user.id, roles=["logo", "hero"])
+    ics.start_run(db, project=project, tier=TIER, user_id=user.id, roles=["logo", "section"])
     _finish(db, project, 2, "succeeded")
     db.commit()
     wallet_service.get_or_create_wallet(db, user.id).balance = 1  # spent elsewhere meanwhile
@@ -279,7 +279,7 @@ def test_start_402_when_paid_quote_above_balance(db, locks):
     ics.settle_run(db, project_id=project.id, tier=TIER, run_number=1, passed_count=1, now=NOW)
     db.commit()
     with pytest.raises(InsufficientCreditsError):
-        ics.start_run(db, project=project, tier=TIER, user_id=user.id, roles=["logo", "hero"])
+        ics.start_run(db, project=project, tier=TIER, user_id=user.id, roles=["logo", "section"])
     assert _rows(db, project, 2) == []
 
 
@@ -293,13 +293,13 @@ def test_included_run_needs_no_balance(db, locks):
 def test_start_409_while_a_run_is_active(db, locks):
     user = _user(db, 10)
     project = _project(db, user)
-    first = ics.start_run(db, project=project, tier=TIER, user_id=user.id, roles=["logo", "hero"])
+    first = ics.start_run(db, project=project, tier=TIER, user_id=user.id, roles=["logo", "section"])
     db.commit()
     with pytest.raises(ics.ImageRunActiveError):
         ics.check_can_start(db, user.id, project.id, TIER, first)
     # Two concurrent starts serialize on the project lock: the second sees the first's rows.
     with pytest.raises(ics.ImageRunActiveError):
-        ics.start_run(db, project=project, tier=TIER, user_id=user.id, roles=["logo", "hero"])
+        ics.start_run(db, project=project, tier=TIER, user_id=user.id, roles=["logo", "section"])
     assert len(_rows(db, project, 1)) == 2 and _rows(db, project, 2) == []
 
     for row in _rows(db, project, 1):
@@ -357,7 +357,7 @@ def test_repeat_settle_never_restamps_a_charged_run_after_a_price_change(db, loc
     ics.start_run(db, project=project, tier=TIER, user_id=user.id, roles=["logo"])
     _finish(db, project, 1, "succeeded")
     ics.settle_run(db, project_id=project.id, tier=TIER, run_number=1, passed_count=1, now=NOW)
-    ics.start_run(db, project=project, tier=TIER, user_id=user.id, roles=["logo", "hero"])
+    ics.start_run(db, project=project, tier=TIER, user_id=user.id, roles=["logo", "section"])
     _finish(db, project, 2, "succeeded")
     ics.settle_run(db, project_id=project.id, tier=TIER, run_number=2, passed_count=1, now=NOW)
     db.commit()
@@ -367,7 +367,7 @@ def test_repeat_settle_never_restamps_a_charged_run_after_a_price_change(db, loc
     db.commit()
 
     assert res == ics.SettleResult(charged=True, included=False, credits=2, run_number=2)
-    assert {r.role: r.charged_credits for r in _rows(db, project, 2)} == {"logo": 2, "hero": 0}
+    assert {r.role: r.charged_credits for r in _rows(db, project, 2)} == {"logo": 2, "section": 0}
     assert len(_regen_txns(db)) == 1 and _balance(db, user) == 8
 
 
@@ -381,11 +381,11 @@ def _age(db, project, run_number, minutes):
 def test_stale_run_is_failed_uncharged_before_the_active_check(db, locks, status):
     user = _user(db, 10)
     project = _project(db, user)
-    ics.start_run(db, project=project, tier=TIER, user_id=user.id, roles=["logo", "hero"], now=NOW)
+    ics.start_run(db, project=project, tier=TIER, user_id=user.id, roles=["logo", "section"], now=NOW)
     _finish(db, project, 1, status)
     _age(db, project, 1, 31)
 
-    quote = ics.start_run(db, project=project, tier=TIER, user_id=user.id, roles=["logo", "hero"], now=NOW)
+    quote = ics.start_run(db, project=project, tier=TIER, user_id=user.id, roles=["logo", "section"], now=NOW)
     db.commit()
 
     # The dead run never succeeded, so the new one is still the included run.
@@ -426,7 +426,7 @@ def test_expire_stale_runs_leaves_finished_runs_and_other_tiers(db, locks):
 def test_section_only_succeeded_run_does_not_use_up_the_included_run(db, locks):
     user = _user(db, 10)
     project = _project(db, user)
-    ics.start_run(db, project=project, tier=TIER, user_id=user.id, roles=["logo", "hero", "section"])
+    ics.start_run(db, project=project, tier=TIER, user_id=user.id, roles=["logo", "section"])
     for row in _rows(db, project, 1):
         row.status = "succeeded" if row.role == "section" else "failed"
     db.commit()
@@ -434,10 +434,27 @@ def test_section_only_succeeded_run_does_not_use_up_the_included_run(db, locks):
     assert ics.quote_run(db, project, TIER) == ics.RunQuote(run_number=2, included=True, credits=0)
 
     for row in _rows(db, project, 1):
-        if row.role == "hero":
+        if row.role == "logo":
             row.status = "succeeded"
     db.commit()
     assert ics.count_succeeded_runs_before(db, project.id, TIER, 2) == 1
+
+
+def test_a_legacy_hero_row_never_counts_as_a_succeeded_run(db, locks):
+    """T11.1: only the logo is chargeable; a legacy hero row (from before AI
+    hero generation was removed) that succeeded doesn't use up the included
+    run, and sorts after the logo so the charge stays on the logo row."""
+    assert ics.CHARGEABLE_ROLES == ("logo",)
+    user = _user(db, 10)
+    project = _project(db, user)
+    db.add(ImageBatch(user_id=user.id, project_id=project.id, tier=TIER, run_number=1, role="hero",
+                      status="succeeded"))
+    db.add(ImageBatch(user_id=user.id, project_id=project.id, tier=TIER, run_number=1, role="logo",
+                      status="failed"))
+    db.commit()
+    assert ics.count_succeeded_runs_before(db, project.id, TIER, 2) == 0
+    assert ics.quote_run(db, project, TIER) == ics.RunQuote(run_number=2, included=True, credits=0)
+    assert [r.role for r in ics._run_rows(db, project.id, TIER, 1)] == ["logo", "hero"]
 
 
 def test_stale_predicates_are_read_only():

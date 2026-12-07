@@ -1,8 +1,8 @@
 """Credits for Phase 2 post-purchase image runs (PRD R2 FR-P2-48, FR-P2-35).
 
-A **run** is the set of `image_batches` rows (logo, hero, + section for new
+A **run** is the set of `image_batches` rows (logo, + section for new
 sites) sharing `project_id`, `tier` and `run_number`. A run **succeeded**
-when at least one of its logo / hero rows has `status == "succeeded"`
+when its logo row has `status == "succeeded"`
 (section images are a free bonus and never count; the run task sets
 a row to succeeded when at least one of its candidates passed QC). That is
 the single source of truth for "the included run is used up"; there is no
@@ -14,7 +14,7 @@ Rules:
 - every later run costs `image_regen_credits` (admin setting, may be 0);
 - the price is quoted when the run starts (`quoted_credits` on its rows) and
   settlement never charges more than the quote;
-- a run is charged only when at least one logo or hero candidate passed
+- a run is charged only when at least one logo candidate passed
   (the task's `passed_count` excludes sections). A refused,
   failed or empty run is free and doesn't use up the included run;
 - ledger key `image_regen:{project}:{tier}:{run_number}`, reason
@@ -73,10 +73,11 @@ logger = logging.getLogger(__name__)
 IMAGE_REGEN_REASON = "image_regen"
 _IMAGE_REGEN_KEY_PREFIX = "image_regen:"
 ACTIVE_STATUSES = ("queued", "running")
-# Only logo / hero passes make a run "succeeded" for charging and the
-# included run; section images (new sites) are a free bonus.
-CHARGEABLE_ROLES = ("logo", "hero")
-_ROLE_ORDER = {"logo": 0, "hero": 1, "section": 2}
+# Only logo passes make a run "succeeded" for charging and the included
+# run; section images (new sites) are a free bonus. AI hero images were
+# removed (T11.1): a legacy "hero" row no longer counts and sorts last.
+CHARGEABLE_ROLES = ("logo",)
+_ROLE_ORDER = {"logo": 0, "section": 1}
 
 __all__ = [
     "ImageRunActiveError",
@@ -146,8 +147,8 @@ def _run_filter(stmt, project_id: uuid.UUID, tier: str):
 
 
 def count_succeeded_runs_before(db: Session, project_id: uuid.UUID, tier: str, run_number: int) -> int:
-    """Distinct runs numbered below `run_number` with a succeeded logo or
-    hero row. Section images are a free bonus: a run where only sections
+    """Distinct runs numbered below `run_number` with a succeeded logo
+    row. Section images are a free bonus: a run where only sections
     passed doesn't use up the included run."""
     stmt = _run_filter(select(func.count(func.distinct(ImageBatch.run_number))), project_id, tier).where(
         ImageBatch.status == "succeeded",

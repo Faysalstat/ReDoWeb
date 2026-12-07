@@ -10,15 +10,17 @@ generate -> post-process -> safe re-encode -> QC -> regenerate-once loop.
 Rules kept in code, not left to the model (PRD-phase2 §6, FR-P2-34):
 - Every prompt ends with the fixed clauses: original design, no existing
   brand marks, no text or letters, no real people's likeness, no watermarks.
-  Logos add the flat-vector / pure-white-background clauses; hero and
-  section add the no-signage clauses and, unless `allow_people`, the
+  Logos add the flat-vector / pure-white-background clauses; section
+  images add the no-signage clauses and, unless `allow_people`, the
   objects-over-faces clause. The fixed clauses always come **last**, after
   every piece of user-derived text, and user text is sanitised (control
   characters and newlines removed, quotes neutralised, length capped), so a
   business description can't end or override them.
 - The shared style block (§6.6) comes from the style card, the blueprint's
   colours (hex only; anything else falls back to the card palette) and the
-  industry. It is prepended to every hero and section prompt.
+  industry. It is prepended to every section prompt.
+- AI hero images were removed (T11.1, 2026-12-06): the roles are logo and
+  section only.
 - The QC merge is code-enforced: a missing or wrongly typed field makes the
   result malformed, and a malformed result never passes.
 
@@ -58,10 +60,10 @@ from app.services.brand_assets_service import BrandAssetError, process_generated
 
 logger = logging.getLogger(__name__)
 
-Role = Literal["logo", "hero", "section"]
-ROLES: tuple[str, ...] = ("logo", "hero", "section")
-ROLE_ASPECT = {"logo": "1:1", "hero": "16:9", "section": "4:3"}
-_ASPECT_TEXT = {"logo": "Square image.", "hero": "Landscape 16:9.", "section": "Landscape 4:3."}
+Role = Literal["logo", "section"]
+ROLES: tuple[str, ...] = ("logo", "section")
+ROLE_ASPECT = {"logo": "1:1", "section": "4:3"}
+_ASPECT_TEXT = {"logo": "Square image.", "section": "Landscape 4:3."}
 
 # Caps on user-derived text inside a prompt.
 MAX_NAME_CHARS = 80
@@ -93,9 +95,6 @@ LOGO_FORM_CLAUSE = (
     "A simple, memorable, flat vector-style pictorial or abstract symbol that still reads at favicon size. "
     "Centered, with generous empty margin on all sides, on a solid pure white (#FFFFFF) background. "
     "No shadows, no gradients, no texture, no 3D effects, no mockup, no frame."
-)
-HERO_COMPOSITION_CLAUSE = (
-    "Composition: main subject on the right third, calm uncluttered empty space on the left for a headline overlay."
 )
 SECTION_COMPOSITION_CLAUSE = (
     "One clear subject, simple background, consistent with a professional small-business website."
@@ -274,7 +273,7 @@ def fixed_clauses(role: str, *, allow_people: bool) -> list[str]:
     if role == "logo":
         clauses += [LOGO_FORM_CLAUSE, LOGO_NO_TEXT_CLAUSE]
     else:
-        clauses += [HERO_COMPOSITION_CLAUSE if role == "hero" else SECTION_COMPOSITION_CLAUSE, NO_TEXT_CLAUSE]
+        clauses += [SECTION_COMPOSITION_CLAUSE, NO_TEXT_CLAUSE]
         if not allow_people:
             clauses.append(NO_PEOPLE_CLAUSE)
     clauses += UNIVERSAL_CLAUSES
@@ -306,12 +305,6 @@ def build_prompt(role: str, brief: ImageBrief, *, subject: str | None = None) ->
         idea = sanitize_text(brief.logo_idea, MAX_LOGO_IDEA_CHARS)
         if idea:
             body += f' The owner\'s idea for the symbol: "{idea}".'
-    elif role == "hero":
-        body = (
-            f"Style: {build_style_block(brief)}. "
-            f"A wide website hero image for {_business_phrase(brief)}. "
-            "High quality, realistic, professional."
-        )
     else:
         topic = sanitize_text(subject, MAX_SUBJECT_CHARS) or (section_subjects(brief, 1) or ["the business"])[0]
         body = (
@@ -492,7 +485,7 @@ def user_safe_qc(qc: QcResult | dict | None) -> dict:
 
 # --- Batch: generate -> post-process -> QC -> regenerate once (T2.4) ---------
 #
-# One call = one role (logo, hero or section) of one run. Pure library: no DB,
+# One call = one role (logo or section) of one run. Pure library: no DB,
 # no usage logging (the caller logs `generation_usage` as
 # purpose="image_generation" and `qc_usage` as purpose="image_qc").
 #
@@ -500,7 +493,7 @@ def user_safe_qc(qc: QcResult | dict | None) -> dict:
 # byte cap, PNG/JPEG/WEBP only, MAX_PIXELS checked from the header before
 # decoding, metadata dropped; re-encoded losslessly as PNG) -> role
 # post-processing -> final re-encode through process_generated_image (logo
-# PNG, hero/section WEBP) -> written to disk -> QC. A slot that fails (no
+# PNG, section WEBP) -> written to disk -> QC. A slot that fails (no
 # image, rejected by a check, QC fail) is regenerated once, free; after that
 # whatever passed is returned, possibly fewer than n. Failed candidates'
 # files are deleted, so only passers stay on disk.
@@ -514,8 +507,7 @@ def user_safe_qc(qc: QcResult | dict | None) -> dict:
 #
 # Logo light/dark variants are not written here: brand_swap_service and
 # new_site_zip derive them from the candidate with logo_variants.
-# Reference images (§6.6, "picked hero as reference for sections") are not
-# used in v1.
+# Reference images are not used in v1.
 
 LOGO_SIZE = 1024
 # Logo checks on the background-removed (untrimmed) image: the share of
@@ -524,7 +516,6 @@ LOGO_MIN_TRANSPARENCY = 0.25
 LOGO_MAX_TRANSPARENCY = 0.995
 # role -> (target size, min side before the one allowed upscale). Section is 4:3.
 PHOTO_TARGETS: dict[str, tuple[tuple[int, int], int]] = {
-    "hero": ((1920, 1080), 540),
     "section": ((1200, 900), 450),
 }
 # Cap on the raw bytes one generated image may have (never stored raw).
@@ -559,7 +550,7 @@ class Candidate:
 
     def record(self) -> dict:
         """The image_batches.candidates entry: user-safe QC only. The
-        additive keys appear only when set (hero/section records unchanged)."""
+        additive keys appear only when set (section records unchanged)."""
         qc = user_safe_qc(self.qc)
         out = {"id": self.id, "path": self.path, "passed": True, "qc": qc}
         if self.variants:
@@ -740,7 +731,7 @@ def run_batch(
     They match draft_service.valid_candidate_id.
 
     `subjects` are the section subjects (default section_subjects(brief, n)),
-    cycled when shorter than n; ignored for logo/hero. Never raises for
+    cycled when shorter than n; ignored for logos. Never raises for
     content or provider failures (see BatchResult.status); raises ValueError
     for bad arguments."""
     if role not in ROLES:

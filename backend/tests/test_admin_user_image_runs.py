@@ -120,9 +120,9 @@ def test_user_with_no_runs_is_all_zeros(env, client):
 
 def test_included_paid_and_failed_runs(env, client):
     user = env.users[0]
-    _run(env, user, 1, {"logo": "succeeded", "hero": "succeeded"}, is_free=True)
-    _run(env, user, 2, {"logo": "failed", "hero": "succeeded"}, charged=5)
-    _run(env, user, 3, {"logo": "refused", "hero": "failed"})
+    _run(env, user, 1, {"logo": "succeeded", "section": "succeeded"}, is_free=True)
+    _run(env, user, 2, {"logo": "succeeded", "section": "failed"}, charged=5)
+    _run(env, user, 3, {"logo": "refused", "section": "failed"})
     body = _get(client, user)
     assert (body["included_runs"], body["paid_runs"], body["failed_runs"], body["running_runs"]) == (1, 1, 1, 0)
     assert body["credits_charged"] == 5
@@ -130,10 +130,10 @@ def test_included_paid_and_failed_runs(env, client):
 
 def test_charges_sum_over_runs_and_tiers(env, client):
     user = env.users[0]
-    _run(env, user, 1, {"logo": "succeeded", "hero": "succeeded"}, is_free=True)
-    _run(env, user, 2, {"logo": "succeeded", "hero": "succeeded"}, charged=5)
-    _run(env, user, 1, {"logo": "succeeded", "hero": "failed"}, tier="premium", is_free=True)
-    _run(env, user, 2, {"hero": "succeeded"}, tier="premium", charged=7)
+    _run(env, user, 1, {"logo": "succeeded", "section": "succeeded"}, is_free=True)
+    _run(env, user, 2, {"logo": "succeeded", "section": "succeeded"}, charged=5)
+    _run(env, user, 1, {"logo": "succeeded", "section": "failed"}, tier="premium", is_free=True)
+    _run(env, user, 2, {"logo": "succeeded"}, tier="premium", charged=7)
     _run(env, user, 1, {"logo": "succeeded"}, project_id=P2, is_free=True)
     body = _get(client, user)
     assert (body["included_runs"], body["paid_runs"]) == (3, 2)
@@ -142,22 +142,31 @@ def test_charges_sum_over_runs_and_tiers(env, client):
 
 def test_section_only_success_counts_as_failed(env, client):
     user = env.users[0]
-    _run(env, user, 1, {"logo": "failed", "hero": "refused", "section": "succeeded"})
+    _run(env, user, 1, {"logo": "failed", "section": "succeeded"})
     body = _get(client, user)
     assert (body["included_runs"], body["paid_runs"], body["failed_runs"]) == (0, 0, 1)
     assert body["credits_charged"] == 0
 
 
+def test_a_legacy_hero_only_success_counts_as_failed(env, client):
+    """T11.1: only the logo makes a run succeeded; a legacy hero row (from
+    before AI hero generation was removed) is ignored, without errors."""
+    user = env.users[0]
+    _run(env, user, 1, {"logo": "failed", "hero": "succeeded"})
+    body = _get(client, user)
+    assert (body["included_runs"], body["paid_runs"], body["failed_runs"]) == (0, 0, 1)
+
+
 def test_paid_run_at_zero_price_is_paid_not_included(env, client):
-    _run(env, env.users[0], 2, {"logo": "succeeded", "hero": "succeeded"}, charged=0)
+    _run(env, env.users[0], 2, {"logo": "succeeded", "section": "succeeded"}, charged=0)
     body = _get(client, env.users[0])
     assert (body["included_runs"], body["paid_runs"], body["credits_charged"]) == (0, 1, 0)
 
 
 def test_active_run_is_running_until_stale(env, client):
     user = env.users[0]
-    _run(env, user, 1, {"logo": "running", "hero": "queued"})
-    _run(env, user, 2, {"logo": "running", "hero": "running"}, created_at=datetime.now(timezone.utc) - timedelta(days=1))
+    _run(env, user, 1, {"logo": "running", "section": "queued"})
+    _run(env, user, 2, {"logo": "running", "section": "running"}, created_at=datetime.now(timezone.utc) - timedelta(days=1))
     body = _get(client, user)
     assert (body["running_runs"], body["failed_runs"]) == (1, 1)
 
@@ -183,7 +192,7 @@ def test_runs_of_other_users_are_not_counted(env, client):
 
 def test_stats_for_many_users_is_one_query(env):
     for index, user in enumerate(env.users):
-        _run(env, user, 1, {"logo": "succeeded", "hero": "succeeded"}, is_free=True)
+        _run(env, user, 1, {"logo": "succeeded", "section": "succeeded"}, is_free=True)
         _run(env, user, 2, {"logo": "succeeded"}, charged=index + 1)
         _run(env, user, 3, {"logo": "failed"})
     statements = []
@@ -214,8 +223,8 @@ def test_no_users_runs_no_query(env):
 
 def test_users_list_has_image_run_columns(env, client, monkeypatch):
     user, other = env.users[0], env.users[1]
-    _run(env, user, 1, {"logo": "succeeded", "hero": "succeeded"}, is_free=True)
-    _run(env, user, 2, {"hero": "succeeded"}, charged=5)
+    _run(env, user, 1, {"logo": "succeeded", "section": "succeeded"}, is_free=True)
+    _run(env, user, 2, {"logo": "succeeded"}, charged=5)
     _run(env, user, 3, {"logo": "failed"})
 
     def _list_users(db, *, search=None, page=1, page_size=25):

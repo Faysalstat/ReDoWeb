@@ -202,10 +202,11 @@ def test_new_site_with_brief_and_two_runs_one_included_one_paid(env, client):
     assert by_id["r1-logo-a"]["image_url"] == f"/api/v1/admin/projects/{PID}/tiers/pro/brand-images/r1-logo-a"
     assert by_id["r1-section-a"]["role"] == "section"
     assert [c["applied"] for c in run2["candidates"]] == [False]
+    # T11.1: the hero rows above are legacy history (kept in the run list
+    # without errors); the selections list is logo only.
     assert tier["selections"] == [
         {"role": "logo", "candidate_id": "r1-logo-a", "batch_id": str(logo1), "version": 1, "applied_at": None,
          "dirs": {"preview": "applied", "full": "not_used"}},
-        {"role": "hero", "candidate_id": None, "batch_id": None, "version": 0, "applied_at": None, "dirs": {}},
     ]
 
 

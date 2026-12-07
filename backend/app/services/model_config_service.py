@@ -67,7 +67,7 @@ def get_vision_model(db: Session | None = None) -> str:
 
 
 def get_image_model(db: Session | None = None) -> str:
-    """Model that generates logo/hero/section images (Phase 2)."""
+    """Model that generates logo/section images (Phase 2)."""
     override = _get_override(IMAGE_MODEL_KEY, db)
     return override or get_settings().image_model
 

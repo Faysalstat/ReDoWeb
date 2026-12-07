@@ -84,7 +84,6 @@ export class AdminCostGateComponent implements OnInit {
   readonly phase2 = signal<AdminPhase2SettingsResponse | null>(null);
   readonly phase2Drafts = signal<Partial<Record<AdminPhase2NumericKey, number | null>>>({});
   readonly allowPeopleDraft = signal(false);
-  readonly heroEnabledDraft = signal(false);
   readonly logoEngineDraft = signal<AdminLogoEngine>('svg');
   readonly savingPhase2 = signal(false);
   /** Shown while either credit price is 0 in the form. */
@@ -168,10 +167,7 @@ export class AdminCostGateComponent implements OnInit {
     if (this.allowPeopleDraft() !== current.allow_people_in_images.value) {
       body.allow_people_in_images = this.allowPeopleDraft();
     }
-    // Bool + enum controls: sent only when changed.
-    if (current.hero_generation_enabled && this.heroEnabledDraft() !== current.hero_generation_enabled.value) {
-      body.hero_generation_enabled = this.heroEnabledDraft();
-    }
+    // Enum control: sent only when changed.
     if (current.logo_engine && this.logoEngineDraft() !== current.logo_engine.value) {
       body.logo_engine = this.logoEngineDraft();
     }
@@ -201,7 +197,6 @@ export class AdminCostGateComponent implements OnInit {
     for (const f of this.phase2Fields) drafts[f.key] = res[f.key].value;
     this.phase2Drafts.set(drafts);
     this.allowPeopleDraft.set(res.allow_people_in_images.value);
-    this.heroEnabledDraft.set(res.hero_generation_enabled?.value ?? false);
     this.logoEngineDraft.set(res.logo_engine?.value ?? 'svg');
   }
 

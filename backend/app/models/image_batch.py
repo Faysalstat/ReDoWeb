@@ -15,8 +15,8 @@ class ImageBatch(Base):
 
     Since the R2 re-plan (docs/phase2-implementation-plan.md, "M3 (R2)")
     image runs are a post-purchase action: a row belongs to a project and a
-    purchased `tier`. One run is the set of rows (logo, hero, + section for
-    new sites) sharing `project_id`, `tier` and `run_number`; the index on
+    purchased `tier`. One run is the set of rows (logo, + section for new
+    sites) sharing `project_id`, `tier` and `run_number`; the index on
     those three columns serves "runs for (project, tier)" lookups and the
     succeeded-run count. `quoted_credits` is the price quoted when the run
     started (settlement never charges more). Drafts are no longer used for
@@ -43,7 +43,7 @@ class ImageBatch(Base):
     tier: Mapped[str | None] = mapped_column(String(32), nullable=True)
     run_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
     quoted_credits: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    # "logo" | "hero" | "section"
+    # "logo" | "section" ("hero" only on rows from before T11.1, ignored)
     role: Mapped[str] = mapped_column(String(16), nullable=False)
     # "queued" | "running" | "succeeded" | "failed" | "refused"
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="queued")

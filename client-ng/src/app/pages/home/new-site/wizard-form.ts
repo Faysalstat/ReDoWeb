@@ -362,6 +362,13 @@ const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp)$/i;
 export const IMAGE_MAX_BYTES = 5 * 1024 * 1024;
 
+/** The "later" option's label per role. The hero has no AI option any
+ * more (AI hero images were removed, T11.1): it keeps a colour gradient. */
+export const LATER_OPTION: Record<'logo' | 'hero', string> = {
+  logo: 'Create with AI after I buy',
+  hero: 'Use a colour gradient',
+};
+
 export function imageLabel(role: 'logo' | 'hero'): string {
   return role === 'logo' ? 'Logo' : 'Hero image';
 }
@@ -382,7 +389,7 @@ export function checkImageFile(file: File, role: 'logo' | 'hero'): string {
 }
 
 /** Next on a logo/hero step: "after I buy" or a finished upload. */
-export function validateImageStep(state: BrandImageState): StepErrors {
+export function validateImageStep(state: BrandImageState, role: 'logo' | 'hero' = 'logo'): StepErrors {
   if (state.uploading) {
     return { image: 'Please wait for the upload to finish.' };
   }
@@ -390,7 +397,7 @@ export function validateImageStep(state: BrandImageState): StepErrors {
     return { image: 'Please wait while we remove the uploaded image.' };
   }
   if (state.choice === 'upload' && !state.selectedId) {
-    return { image: 'Please choose an image to upload, or pick "Create with AI after I buy".' };
+    return { image: `Please choose an image to upload, or pick "${LATER_OPTION[role]}".` };
   }
   return {};
 }

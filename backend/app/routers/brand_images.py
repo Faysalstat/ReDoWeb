@@ -1,4 +1,4 @@
-"""Generate logo & hero on a purchased tier: the run list, candidate images
+"""Generate logo on a purchased tier: the run list, candidate images
 and switching (PRD-phase2 R2 FR-P2-46/48/49/50/55;
 docs/phase2-implementation-plan.md "M3 (R2)" -> Routes). The start route
 (POST .../brand-images) quotes and starts a run (run task:
@@ -10,6 +10,8 @@ tier (403, as Download / Generate all pages / Run SEO). Expired previews
 don't matter: purchased tiers are never cleaned up. Candidate files are
 served here only, never by the preview route; the client never sends a
 path, only a candidate id that is looked up in image_batches rows.
+Legacy "hero" rows (AI hero generation was removed, T11.1) are left out
+(brand_images_service.run_batches).
 """
 
 import logging
@@ -41,7 +43,6 @@ from ..services import (
     brand_brief_service,
     brand_images_service,
     brand_swap_service,
-    cost_settings_service,
     image_credit_service,
     tier_actions_service,
 )
@@ -158,7 +159,7 @@ def _response(db: Session, project: Project, tier: str) -> BrandImagesResponse:
         quote = image_credit_service.quote_run(db, project, tier)
     except image_credit_service.TierNotPurchasedError:
         raise HTTPException(status_code=403, detail=NOT_PURCHASED_DETAIL) from None
-    batches = brand_images_service.tier_batches(db, project.id, tier)
+    batches = brand_images_service.run_batches(db, project.id, tier)
     selections = brand_images_service.tier_selections(db, project.id, tier)
     newest = max((b.run_number or 0 for b in batches), default=0)
     # A crashed worker's stale row is not active (display only; start_run
@@ -191,7 +192,6 @@ def _response(db: Session, project: Project, tier: str) -> BrandImagesResponse:
                 _project_root(project), tier, selections.get("logo"), run_active=run_active
             )
         ),
-        hero_enabled=cost_settings_service.get_hero_generation_enabled(db=db),
     )
 
 
@@ -203,7 +203,7 @@ def get_brand_images(
     current_user: User = Depends(get_current_user),
 ) -> BrandImagesResponse:
     """Runs (newest first) with their candidates and QC result, the current
-    logo / hero selection, what the next run would cost, and the preview's
+    logo selection, what the next run would cost, and the preview's
     ?v= token."""
     project = _owned_purchased_project(db, project_id, tier, current_user)
     return _response(db, project, tier)
@@ -221,7 +221,7 @@ def start_brand_image_run(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> BrandImageRunStartResponse:
-    """Generate logo & hero (+ section images for a new site): quotes the
+    """Generate logo (+ section images for a new site): quotes the
     run (the first per purchased tier is included, later ones cost
     `image_regen_credits`), inserts its queued rows under the project lock
     and enqueues the run task in the same transaction. 402 when a paid
@@ -411,7 +411,7 @@ def serve_original_brand_image(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> FileResponse:
-    """The tier's Original logo / hero (the image the design had before any
+    """The tier's Original logo (the image the design had before any
     switch), owner only, for the "Original" thumbnail. 404 when there is
     none. The file is found from the selection row / blueprint on the
     server, never from a client path."""
@@ -448,7 +448,7 @@ def serve_brand_image(
     project = _owned_purchased_project(db, project_id, tier, current_user)
     try:
         _, path = brand_images_service.candidate_file(
-            _project_root(project), brand_images_service.tier_batches(db, project.id, tier), candidate_id, tier=tier
+            _project_root(project), brand_images_service.run_batches(db, project.id, tier), candidate_id, tier=tier
         )
     except brand_images_service.CandidateNotFoundError:
         raise HTTPException(status_code=404, detail=NOT_FOUND_DETAIL) from None

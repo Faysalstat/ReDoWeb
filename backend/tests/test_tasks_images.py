@@ -52,7 +52,6 @@ NEW_INDEX = (
 
 @pytest.fixture(autouse=True)
 def small_photo_targets(monkeypatch):
-    monkeypatch.setitem(image_agent.PHOTO_TARGETS, "hero", ((320, 180), 90))
     monkeypatch.setitem(image_agent.PHOTO_TARGETS, "section", ((200, 150), 75))
 
 
@@ -101,10 +100,9 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(model_config_service, "get_image_qc_model", lambda db=None: "qc-model")
     monkeypatch.setattr(model_config_service, "get_vision_model", lambda db=None: "mod-model")
     monkeypatch.setattr(brand_images_service, "switch_blocked", lambda db, project, tier, now: state.blocked)
-    # T10.4: these tests cover the image engine with the hero on (their
-    # pre-M10 behaviour). The defaults (svg engine, hero off) are covered in
-    # test_logo_svg_run.py.
-    monkeypatch.setattr(cost_settings_service, "get_hero_generation_enabled", lambda db=None: True)
+    # T10.4: these tests cover the image engine (their pre-M10 behaviour).
+    # The default svg engine is covered in test_logo_svg_run.py. Since T11.1
+    # a run has no hero role.
     monkeypatch.setattr(cost_settings_service, "get_logo_engine", lambda db=None: "image")
 
     def moderate(name, description, notes, *, model):
@@ -135,9 +133,7 @@ def env(tmp_path, monkeypatch):
     def run_batch(role, brief, **kw):
         state.batch_calls.append({"role": role, **kw})
         if "generate" not in kw:
-            kw["generate"] = (
-                FakeGenerate(default=photo_bytes) if role == "hero" else state.generate
-            )
+            kw["generate"] = state.generate
         return real_run_batch(role, brief, qc=state.qc, **kw)
 
     monkeypatch.setattr(image_agent, "run_batch", run_batch)
@@ -218,7 +214,7 @@ def test_included_run_succeeds_free_with_candidates_on_disk(env, caplog):
 
     assert result["status"] == "succeeded"
     rows = _rows(env, 1)
-    assert set(rows) == {"logo", "hero"}
+    assert set(rows) == {"logo"}  # T11.1: no hero row
     for role, row in rows.items():
         assert row.status == "succeeded" and row.finished_at is not None
         assert row.is_free is True and row.charged_credits == 0
@@ -227,29 +223,48 @@ def test_included_run_succeeds_free_with_candidates_on_disk(env, caplog):
             assert c["path"].startswith(f"brand_candidates/{TIER}/1/") and c["id"].startswith(f"r1-{role}-")
             assert set(c["qc"]) == set(image_agent.USER_SAFE_QC_KEYS)  # no notes / model / errors
             with Image.open(env.root / c["path"]) as img:
-                assert img.format == ("PNG" if role == "logo" else "WEBP")
+                assert img.format == "PNG"
             assert brand_swap_service.resolve_candidate_path(env.root, row, c["id"], tier=TIER, role=role)
     assert _regen(env) == [] and _balance(env) == 0
     # Status transitions: rows were running while the agent generated.
-    assert env.statuses_during_generation == {"logo": "running", "hero": "running"}
-    assert sorted(c["role"] for c in env.batch_calls) == ["hero", "logo"]
+    assert env.statuses_during_generation == {"logo": "running"}
+    assert [c["role"] for c in env.batch_calls] == ["logo"]
     call = next(c for c in env.batch_calls if c["role"] == "logo")
     assert call["rel_dir"] == f"brand_candidates/{TIER}/1" and call["id_prefix"] == "r1" and call["n"] == 3
     assert call["model"] == "img-model" and call["qc_model"] == "qc-model"
     # Usage per purpose.
     purposes = sorted((p, m) for p, m, _ in env.usage)
     assert purposes == sorted([("image_moderation", "mod-model"), ("image_generation", "img-model"),
-                               ("image_generation", "img-model"), ("image_qc", "qc-model"), ("image_qc", "qc-model")])
+                               ("image_qc", "qc-model")])
     # Logs: image_gen.* with the correlation fields, never the prompt.
     finished = [r for r in caplog.records if getattr(r, "event", None) == "image_gen.role_finished"]
-    assert {r.role for r in finished} == {"logo", "hero"}
+    assert {r.role for r in finished} == {"logo"}
     for r in finished:
         assert (r.project_id, r.tier, r.run_number, r.model) == (str(PID), TIER, 1, "img-model")
         assert r.cost_usd is not None
     prompt = image_agent.build_prompt("logo", image_agent.brief_from_blueprint(_blueprint(), allow_people=False))
     assert not any(prompt in r.getMessage() or prompt in str(r.__dict__) for r in caplog.records)
-    # Logo / hero are not auto-applied.
+    # The logo is not auto-applied.
     assert not (env.root / "generated" / TIER / "images").exists()
+
+
+def test_a_legacy_queued_hero_row_is_not_generated_and_never_charged(env):
+    """T11.1: a hero row queued before AI hero generation was removed is
+    skipped (failed, "role not generated"); the logo still runs."""
+    _start(env)
+    with env.factory() as db:
+        db.add(ImageBatch(user_id=env.user_id, project_id=PID, tier=TIER, run_number=1, quoted_credits=0,
+                          role="hero", status="queued"))
+        db.commit()
+
+    assert _run(env, 1)["status"] == "succeeded"
+
+    rows = _rows(env, 1)
+    assert [c["role"] for c in env.batch_calls] == ["logo"]
+    assert rows["logo"].status == "succeeded" and len(rows["logo"].candidates) == 3
+    assert rows["hero"].status == "failed" and rows["hero"].error == "role not generated"
+    assert rows["hero"].candidates == [] and rows["hero"].charged_credits == 0
+    assert _regen(env) == []
 
 
 def test_run_2_is_charged_per_the_quote(env, monkeypatch):
@@ -318,8 +333,7 @@ def test_insufficient_balance_at_settle_fails_the_run_uncharged(env, monkeypatch
     assert _regen(env) == [] and _balance(env) == 0
     assert not (env.root / "brand_candidates" / TIER / "2").exists()
     # The rollback doesn't lose the record of the paid calls.
-    assert sorted(p for p, _, _ in env.usage) == [
-        "image_generation", "image_generation", "image_moderation", "image_qc", "image_qc"]
+    assert sorted(p for p, _, _ in env.usage) == ["image_generation", "image_moderation", "image_qc"]
 
 
 def test_exception_after_generation_still_records_usage(env, monkeypatch):
@@ -333,19 +347,19 @@ def test_exception_after_generation_still_records_usage(env, monkeypatch):
     with pytest.raises(RuntimeError):
         _run(env, 1)
     assert {r.status for r in _rows(env, 1).values()} == {"failed"}
-    assert sorted(p for p, _, _ in env.usage) == [
-        "image_generation", "image_generation", "image_moderation", "image_qc", "image_qc"]
+    assert sorted(p for p, _, _ in env.usage) == ["image_generation", "image_moderation", "image_qc"]
 
 
 def test_one_role_raising_still_records_the_other_roles_usage(env, monkeypatch):
+    _new_site(env, monkeypatch)
     fake = _fake_batch("succeeded")
 
-    def hero_raises(role, brief, **kw):
-        if role == "hero":
-            raise RuntimeError("hero exploded")
+    def section_raises(role, brief, **kw):
+        if role == "section":
+            raise RuntimeError("section exploded")
         return fake(role, brief, **kw)
 
-    monkeypatch.setattr(image_agent, "run_batch", hero_raises)
+    monkeypatch.setattr(image_agent, "run_batch", section_raises)
     _start(env)
     with pytest.raises(RuntimeError):
         _run(env, 1)
@@ -414,8 +428,7 @@ def test_a_run_expired_while_running_is_never_settled(env, monkeypatch):
     assert {r.status for r in _rows(env, 1).values()} == {"failed"}
     assert all(r.candidates is None for r in _rows(env, 1).values())
     # The paid calls are still recorded.
-    assert sorted(p for p, _, _ in env.usage) == [
-        "image_generation", "image_generation", "image_moderation", "image_qc", "image_qc"]
+    assert sorted(p for p, _, _ in env.usage) == ["image_generation", "image_moderation", "image_qc"]
     assert not (env.root / "brand_candidates" / TIER / "1").exists()
 
 
@@ -446,7 +459,7 @@ def test_new_site_run_makes_sections_and_auto_applies_them(env, monkeypatch):
     result = _run(env, 1)
 
     rows = _rows(env, 1)
-    assert set(rows) == {"logo", "hero", "section"} and rows["section"].status == "succeeded"
+    assert set(rows) == {"logo", "section"} and rows["section"].status == "succeeded"
     section_call = next(c for c in env.batch_calls if c["role"] == "section")
     assert section_call["n"] == 3 and len(section_call["subjects"]) == 3
     assert timeouts and set(timeouts) == {60.0}
@@ -466,14 +479,12 @@ def test_new_site_run_makes_sections_and_auto_applies_them(env, monkeypatch):
 @pytest.mark.parametrize("paid", [False, True])
 def test_section_only_pass_is_free_and_keeps_the_included_run(env, monkeypatch, paid):
     _new_site(env, monkeypatch)
-    monkeypatch.setattr(image_agent, "run_batch", _fake_by_role({"logo": "failed", "hero": "refused", "section": "succeeded"}))
-    if paid:  # the included run is used up by a logo/hero pass first
+    monkeypatch.setattr(image_agent, "run_batch", _fake_by_role({"logo": "failed", "section": "succeeded"}))
+    if paid:  # the included run is used up by a logo pass first
         monkeypatch.setattr(image_agent, "run_batch", _fake_batch("succeeded"))
         _start(env)
         _run(env, 1)
-        monkeypatch.setattr(
-            image_agent, "run_batch", _fake_by_role({"logo": "failed", "hero": "refused", "section": "succeeded"})
-        )
+        monkeypatch.setattr(image_agent, "run_batch", _fake_by_role({"logo": "failed", "section": "succeeded"}))
         _wallet(env, 2)
     quote = _start(env)
     assert quote.included is not paid
@@ -589,9 +600,7 @@ def test_image_run_records_reported_costs_attributed_to_the_run(real_usage):
         rows = db.query(TokenUsageLog).all()
         lines = {c.purpose: c for c in admin_project_images_service.image_costs(db, PID)}
         by_run = admin_project_images_service.image_costs_by_run(db, PID)
-    assert sorted(r.purpose for r in rows) == sorted(
-        ["image_moderation", "image_generation", "image_generation", "image_qc", "image_qc"]
-    )
+    assert sorted(r.purpose for r in rows) == sorted(["image_moderation", "image_generation", "image_qc"])
     for r in rows:
         assert (r.project_id, r.tier, r.run_number, r.job_id) == (PID, TIER, 1, None)
         if r.purpose == "image_generation":
@@ -604,5 +613,5 @@ def test_image_run_records_reported_costs_attributed_to_the_run(real_usage):
             # No reported cost: 30 x $1/1M + 3 x $2/1M from model_pricing.
             assert math.isclose(r.cost_estimate_usd, 36 / 1_000_000)
     generation = sum(r.cost_estimate_usd for r in rows if r.purpose == "image_generation")
-    assert generation >= 0.08 and math.isclose(lines["image_generation"].cost_usd, generation)
+    assert generation >= 0.04 and math.isclose(lines["image_generation"].cost_usd, generation)
     assert math.isclose(by_run[(TIER, 1)], sum(r.cost_estimate_usd for r in rows))

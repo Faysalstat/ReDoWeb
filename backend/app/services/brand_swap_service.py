@@ -1,5 +1,7 @@
-"""Switch a purchased tier's logo / hero image (Phase 2 R2, FR-P2-49/50;
+"""Switch a purchased tier's logo image (Phase 2 R2, FR-P2-49/50;
 docs/phase2-implementation-plan.md "M3 (R2)" -> "Swap"). No AI calls.
+AI hero images were removed (T11.1, 2026-12-06): the logo is the only
+switchable role; a legacy "hero" selection row is never applied.
 
 Output dirs of a tier: generated/{tier}/ ("preview") plus its full/ and seo/
 copies when they exist. The applied image always lives at
@@ -7,12 +9,11 @@ images/brand-{role}.{ext} (the dark logo variant at images/brand-logo-dark.png).
 
 Finding the references:
 - redesign: the filename `_copy_images` gave the original image, i.e. the
-  basename of blueprint.json `meta.logo` / the home hero's `background_image`;
-- new site (metadata kind == "new"): the uploaded brand_assets/ files, plus
+  basename of blueprint.json `meta.logo`;
+- new site (metadata kind == "new"): the uploaded brand_assets/ logo, plus
   the data-rdw anchors (site_generator's contract): a logo wordmark gets an
   <img> inserted (the name text stays next to it), a logo <img> whose src
-  holds "brand-logo-dark." gets the dark variant, a gradient hero <section>
-  gets a background via an injected <style>.
+  holds "brand-logo-dark." gets the dark variant.
 
 Logo kit (T10.7, FR-P2-57/58/67): a candidate whose record lists PNG
 lockups under `variants` shows the lockup when "Show name in logo" is on
@@ -25,7 +26,7 @@ no lockups: the symbol, as before.
 Every change is an exact string replacement (a whole start tag, a CSS url()
 token, or "</head>") recorded as [old, new] in a journal at
 brand_swap/{tier}/{role}.json. Original replays the journal backwards, so it
-restores HTML/CSS byte-identically, and logo and hero undo independently.
+restores HTML/CSS byte-identically.
 An image file overwritten at the stable name (e.g. an uploaded
 brand-logo.png) is copied first to brand_swap/{tier}/backup/{dir}/.
 brand_swap/ is outside every output dir, so it is never zipped, and the
@@ -73,14 +74,14 @@ from PIL import Image
 from sqlalchemy import text
 
 from ..ai import image_postprocess
-from ..ai.site_generator import DARK_LOGO_ROLE, RDW_ATTR, RDW_HERO, RDW_LOGO, rdw_section_anchor
+from ..ai.site_generator import DARK_LOGO_ROLE, RDW_ATTR, RDW_LOGO, rdw_section_anchor
 from . import brand_assets_service, logo_display
 from .download_service import NESTED_OUTPUT_DIRS
 from .new_site_zip import KIT_ZIP_NAMES, is_new_site
 
 logger = logging.getLogger(__name__)
 
-SWAP_ROLES = ("logo", "hero")
+SWAP_ROLES = ("logo",)
 SWAP_DIR = "brand_swap"
 CANDIDATES_DIR = "brand_candidates"
 DARK_STABLE = "brand-logo-dark.png"
@@ -94,7 +95,7 @@ _STYLE_BLOCK_RE = re.compile(r"(<style\b[^>]*>)(.*?)(</style\s*>)", re.I | re.S)
 _URL_RE = re.compile(r"url\(\s*(['\"]?)([^'\")]+)\1\s*\)", re.I)
 _DIM_RE = re.compile(r"(?<=\s)(width|height)\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", re.I)
 _SWAP_MARK = "data-rdw-swap"
-_STABLE_NAME_RE = re.compile(r"^brand-(logo|logo-dark|logo-light|hero)\.(png|jpg|webp)$")
+_STABLE_NAME_RE = re.compile(r"^brand-(logo|logo-dark|logo-light)\.(png|jpg|webp)$")
 _LOCKUP_MARK = "logo-name"
 
 
@@ -376,14 +377,6 @@ def _splice(text: str, splices: list[tuple[int, int, str, str]], done: list[list
     return "".join(out) + text[pos:]
 
 
-def _hero_style_edit(stable: str) -> str:
-    return (
-        f'<style {_SWAP_MARK}="hero">[{RDW_ATTR}="{RDW_HERO}"]{{background-image:linear-gradient('
-        f'rgba(0,0,0,.45),rgba(0,0,0,.45)),url("images/{stable}")!important;'
-        "background-size:cover!important;background-position:center!important}</style></head>"
-    )
-
-
 def _site_files(d: Path) -> list[Path]:
     return sorted(
         p for p in d.rglob("*")
@@ -443,7 +436,6 @@ def _seed(dirs: list[tuple[str, Path]], journal: dict) -> None:
 
 _MARKED = {
     "logo": re.compile(rf"<img\b[^>]*\s{_SWAP_MARK}=[\"']?logo\b[^>]*>"),
-    "hero": re.compile(rf"<style\s{_SWAP_MARK}=[\"']?hero\b.*?</style>", re.S),
 }
 # A wordmark lockup <img> in a re-serialised copy is turned back into its alt text.
 _MARKED_NAME = re.compile(rf"<img\b[^>]*\salt=\"([^\"]*)\"[^>]*\s{_SWAP_MARK}=[\"']?{_LOCKUP_MARK}\b[^>]*>")
@@ -535,22 +527,17 @@ def _originals(project_root: Path, role: str, new_site: bool, selection, dirs) -
     details = selection.details or {}
     if "original_dark_ref" in details or selection.original_ref:
         return selection.original_ref, details.get("original_dark_ref")
+    if role not in SWAP_ROLES:
+        raise BrandSwapError("Invalid role.")
     if new_site:
-        anchors = _anchor_srcs(dirs, RDW_LOGO if role == "logo" else RDW_HERO)
+        anchors = _anchor_srcs(dirs, RDW_LOGO)
         dark_anchors = [n for n in anchors if "brand-logo-dark." in n]
         light_anchors = [n for n in anchors if n not in dark_anchors]
         rel = brand_assets_service.find(project_root, role)
         light = Path(rel).name if rel else (light_anchors[0] if light_anchors else None)
-        if role != "logo":
-            return light, None
         dark_rel = brand_assets_service.find(project_root, DARK_LOGO_ROLE)
         return light, Path(dark_rel).name if dark_rel else (dark_anchors[0] if dark_anchors else None)
-    bp = _blueprint(project_root)
-    if role == "logo":
-        value = (bp.get("meta") or {}).get("logo")
-    else:
-        pages = bp.get("pages") or [{}]
-        value = (((pages[0] or {}).get("sections") or {}).get("hero") or {}).get("background_image")
+    value = (_blueprint(project_root).get("meta") or {}).get("logo")
     return (Path(value).name if value else None), None
 
 
@@ -690,14 +677,6 @@ def _apply_dirs(dirs, journal, status, backup_root, new_site, role, stable, file
             used |= hits
             if edits or splices:
                 planned[p] = (edits, splices)
-        if new_site and role == "hero" and not used:
-            for p in _site_files(d):
-                text = _read(p)
-                if p.suffix.lower() == ".html" and text.count("</head>") == 1 and any(
-                    _has_rdw(m.group(0), RDW_HERO) for m in _START_TAG_RE.finditer(text)
-                ):
-                    planned[p], used = ([["</head>", _hero_style_edit(stable)]], []), {stable}
-                    break
         if not used:
             status[key] = "not_used"
             continue
@@ -727,9 +706,9 @@ def _apply_dirs(dirs, journal, status, backup_root, new_site, role, stable, file
 
 
 def original_image_file(project_root: Path, tier: str, role: str, selection=None) -> Path | None:
-    """The tier's Original logo / hero file, for the owner's "Original"
+    """The tier's Original logo file, for the owner's "Original"
     thumbnail (T9.3a), or None when there is no original image (a text
-    wordmark, a gradient hero, an unsupported type such as SVG, or a missing
+    wordmark, an unsupported type such as SVG, or a missing
     file). The name is the selection's recorded original_ref, else (before
     the first switch) the same one apply_selection would record. Read-only:
     no file is changed, so no tier_lock is needed. An original overwritten
@@ -766,7 +745,8 @@ def restore_original(project_root: Path, selection) -> int:
 def reapply_if_selected(db, project_root: Path, project_id, tier: str) -> list[str]:
     """Re-applies the tier's chosen candidates after a full-site / SEO build.
     No selection row with a candidate -> returns [] without touching
-    anything. Failures are logged per role, never raised. The caller holds
+    anything. A legacy "hero" row (AI hero generation was removed, T11.1)
+    is skipped. Failures are logged per role, never raised. The caller holds
     tier_lock and commits (see reapply_after_build)."""
     from ..models import BrandImageSelection, ImageBatch
 
@@ -777,7 +757,7 @@ def reapply_if_selected(db, project_root: Path, project_id, tier: str) -> list[s
     )
     applied = []
     for row in rows:
-        if row.candidate_id is None:
+        if row.candidate_id is None or row.role not in SWAP_ROLES:
             continue
         try:
             batch = db.get(ImageBatch, row.batch_id) if row.batch_id else None

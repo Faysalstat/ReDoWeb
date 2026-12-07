@@ -3,12 +3,14 @@ import { ImagePlus, Loader2, LucideAngularModule, RefreshCw, Sparkles, Upload } 
 
 import { DraftImageRole } from '../../../core/redowebs-api.models';
 import { UiButton } from '../../../shared/ui/button.directive';
-import { BrandImageState, IMAGE_ACCEPT, ImageChoice, StepErrors } from './wizard-form';
+import { BrandImageState, IMAGE_ACCEPT, ImageChoice, LATER_OPTION, StepErrors } from './wizard-form';
 
 /** Steps 6-7 (logo, hero; one component, parameterised by role, since both
- * behave the same and only the copy differs): Upload, or "Create with AI
- * after I buy" (R2, FR-P2-54). The wizard owns the state and does the
- * upload; this component only renders it and reports the user's picks. */
+ * behave the same and only the copy differs): Upload, or the "later"
+ * option (R2, FR-P2-54): "Create with AI after I buy" for the logo, a
+ * colour gradient for the hero (AI hero images were removed, T11.1). The
+ * wizard owns the state and does the upload; this component only renders
+ * it and reports the user's picks. */
 @Component({
   selector: 'app-new-site-brand-image-step',
   standalone: true,
@@ -57,7 +59,7 @@ import { BrandImageState, IMAGE_ACCEPT, ImageChoice, StepErrors } from './wizard
             (change)="choose.emit('later')"
           />
           <span>
-            <span class="flex items-center gap-2 font-semibold"><lucide-icon [img]="icons.Sparkles" class="w-4 h-4" /> Create with AI after I buy</span>
+            <span class="flex items-center gap-2 font-semibold"><lucide-icon [img]="icons.Sparkles" class="w-4 h-4" /> {{ copy().laterOption }}</span>
             <span class="block text-xs text-muted-foreground mt-1">{{ copy().laterShort }}</span>
           </span>
         </label>
@@ -97,8 +99,7 @@ import { BrandImageState, IMAGE_ACCEPT, ImageChoice, StepErrors } from './wizard
             <div class="flex-1 text-sm">
               <p class="font-semibold">Uploaded</p>
               <p [id]="'nsw-' + role() + '-later-note'" class="text-xs text-muted-foreground mt-1">
-                This {{ copy().noun }} is used in your preview. You can replace it here, or pick “Create with AI after I
-                buy” to remove it.
+                This {{ copy().noun }} is used in your preview. You can replace it here, or pick “{{ copy().laterOption }}” to remove it.
               </p>
             </div>
             <button
@@ -144,9 +145,9 @@ import { BrandImageState, IMAGE_ACCEPT, ImageChoice, StepErrors } from './wizard
           </p>
         }
         <p>{{ copy().laterPreview }}</p>
-        <p class="mt-2">
-          After you buy a design, you can generate 3 logos and 3 hero images with AI and switch between them.
-        </p>
+        @if (copy().laterNote; as note) {
+          <p class="mt-2">{{ note }}</p>
+        }
       </div>
     }
   `,
@@ -179,15 +180,19 @@ export class BrandImageStepComponent {
           noun: 'logo',
           intro: 'Upload your logo, or leave it for now and create one with AI after you buy a design.',
           hint: 'A square or wide logo on a plain background works best.',
+          laterOption: LATER_OPTION.logo,
           laterShort: 'Your preview shows your business name as a text logo.',
           laterPreview: `Your preview will show “${name}” as a text logo, in your style's heading font.`,
+          laterNote: 'After you buy a design, you can generate 3 logos with AI and switch between them.',
         }
       : {
           noun: 'hero image',
-          intro: 'The big image at the top of your home page. Upload one, or create it with AI after you buy a design.',
+          intro: 'The big image at the top of your home page. Upload one, or use a colour gradient instead.',
           hint: 'A wide photo (landscape) works best.',
+          laterOption: LATER_OPTION.hero,
           laterShort: 'Your preview uses a colour gradient for the hero.',
-          laterPreview: 'Your preview will use a colour gradient from your style for the hero.',
+          laterPreview: 'Your site will use a colour gradient from your style for the hero.',
+          laterNote: '',
         };
   });
 

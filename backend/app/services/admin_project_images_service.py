@@ -6,7 +6,9 @@ FR-P2-43 as revised by R2; T8.4). Read-only: nothing here writes.
   `ProjectDraft.created_at` is the start of the current draft lifecycle
   (reset when an expired draft is resumed), not the first creation time;
 - every image_batches row of the project grouped by tier, in the order
-  brand_images_service.tier_batches uses, and every selection row;
+  brand_images_service.tier_batches uses, and every selection row (rows
+  with the legacy "hero" role, from before AI hero generation was removed
+  in T11.1, stay in the run history; the selections list is logo only);
 - image costs: TokenUsageLog `cost_estimate_usd` summed per image purpose.
   The run task records these rows with `job_id=None`, so they are never
   part of a generation job's cost. Since T3.14 the stored cost is

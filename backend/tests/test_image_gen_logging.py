@@ -1,4 +1,4 @@
-"""Phase 2 T3.5: the `image_gen.*` log events of a "Generate logo & hero" run
+"""Phase 2 T3.5: the `image_gen.*` log events of a "Generate logo" run
 (docs/LOGGING.md event catalogue): names, the correlation fields
 (project_id / tier / run_number / role / model / cost_usd / user_id), the
 moderation refusal-rate pair (`moderation_checked` + `refused` with its
@@ -95,24 +95,24 @@ def test_success_run_events_fields_and_no_prompt_or_brief_text(env, logs):
     assert _one(logs, "image_gen.run_generating").model == "img-model"
 
     finished = {r.role: r for r in _events(logs, "image_gen.role_finished")}
-    assert set(finished) == {"logo", "hero"}
+    assert set(finished) == {"logo"}  # T11.1: no hero role
     for role, r in finished.items():
         assert (r.project_id, r.tier, r.run_number, r.model, r.qc_model) == (str(PID), TIER, 1, "img-model", "qc-model")
         assert r.cost_usd and r.cost_usd > 0 and r.qc_cost_usd is not None
 
     # Lines written inside the role threads keep the run's fields + role.
     batches = {r.role: r for r in _events(logs, "image_gen.batch_completed")}
-    assert set(batches) == {"logo", "hero"}
+    assert set(batches) == {"logo"}
     for role, r in batches.items():
         assert r.log_context == {"project_id": str(PID), "tier": TIER, "run_number": 1, "role": role}
         assert r.model == "img-model" and r.cost_usd is not None
 
     run = _one(logs, "image_gen.run_finished")
-    assert run.user_id == str(env.user_id) and run.passed == 6 and run.charged is False and run.included is True
+    assert run.user_id == str(env.user_id) and run.passed == 3 and run.charged is False and run.included is True
     assert _events(logs, "image_gen.charged") == []
 
     prompts = [image_agent.build_prompt(role, image_agent.brief_from_blueprint(_blueprint(), allow_people=False))
-               for role in ("logo", "hero")]
+               for role in ("logo", "section")]
     _assert_no_text(logs, *prompts, *BRIEF_TEXTS)
     # The scope ends with the task.
     assert log_context.current() == {}

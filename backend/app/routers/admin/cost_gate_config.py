@@ -103,13 +103,9 @@ _PHASE2_GETTERS = {
     cost_settings_service.DRAFT_EXPIRY_DAYS_KEY: cost_settings_service.get_draft_expiry_days,
     cost_settings_service.ALLOW_PEOPLE_IN_IMAGES_KEY: cost_settings_service.get_allow_people_in_images,
     cost_settings_service.IMAGE_COST_ESTIMATE_USD_KEY: cost_settings_service.get_image_cost_estimate_usd,
-    cost_settings_service.HERO_GENERATION_ENABLED_KEY: cost_settings_service.get_hero_generation_enabled,
     cost_settings_service.LOGO_ENGINE_KEY: cost_settings_service.get_logo_engine,
 }
-_PHASE2_BOOL_KEYS = (
-    cost_settings_service.ALLOW_PEOPLE_IN_IMAGES_KEY,
-    cost_settings_service.HERO_GENERATION_ENABLED_KEY,
-)
+_PHASE2_BOOL_KEYS = (cost_settings_service.ALLOW_PEOPLE_IN_IMAGES_KEY,)
 
 
 def _phase2_response(db: Session) -> AdminPhase2SettingsResponse:

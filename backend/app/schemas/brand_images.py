@@ -47,7 +47,7 @@ class BrandImageSelectionState(BaseModel):
     dirs: dict[str, str] = {}
     # Owner-only route serving the tier's Original image for this role, for
     # the "Original" thumbnail; null when there is none (e.g. a text
-    # wordmark logo or a gradient hero).
+    # wordmark logo).
     original_image_url: str | None = None
 
 
@@ -72,10 +72,6 @@ class BrandImagesResponse(BaseModel):
     # T10.7 (additive): the logo's "Show name in logo" / Auto-Light-Dark
     # prefs and what null / auto resolve to for this tier right now.
     logo_display: LogoDisplayState | None = None
-    # T10.5 (additive): whether a run makes a hero image
-    # (`hero_generation_enabled`, FR-P2-59). Off -> the panel hides the Hero
-    # row and says "Generate logo".
-    hero_enabled: bool = True
 
 
 class LogoDisplayRequest(BaseModel):
@@ -96,7 +92,8 @@ class LogoDisplayRequest(BaseModel):
 
 
 class BrandImageSelectRequest(BaseModel):
-    role: Literal["logo", "hero"]
+    # Only the logo is switchable (AI hero generation was removed, T11.1).
+    role: Literal["logo"]
     candidate_id: str | None = None
 
 

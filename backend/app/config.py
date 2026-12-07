@@ -170,10 +170,8 @@ class Settings(BaseSettings):
     draft_expiry_days_default: int = 7
     allow_people_in_images_default: int = 0
     image_cost_estimate_usd_default: float = 0.05
-    # Phase 2 R3/R4 (FR-P2-59, FR-P2-60). Hero images are off by default
-    # (0/1, like allow_people_in_images). logo_engine picks how logos are
-    # made: "svg" (text model writes SVG) or "image" (the image-model path).
-    hero_generation_enabled_default: int = 0
+    # Phase 2 R4 (FR-P2-60). logo_engine picks how logos are made: "svg"
+    # (text model writes SVG) or "image" (the image-model path).
     logo_engine_default: str = "svg"
 
     # PayPal (Orders v2 + JS SDK buttons) -- see docs/paypal-payments-plan.md.

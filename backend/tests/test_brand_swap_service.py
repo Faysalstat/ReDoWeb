@@ -1,6 +1,7 @@
-"""brand_swap_service (Phase 2 T3.9): switching a purchased tier's logo /
-hero on fixture sites. No AI or HTTP calls; selections and batches are plain
-model objects (a SQLite session only for reapply_if_selected)."""
+"""brand_swap_service (Phase 2 T3.9): switching a purchased tier's logo on
+fixture sites (the hero role was removed with AI hero generation, T11.1).
+No AI or HTTP calls; selections and batches are plain model objects (a
+SQLite session only for reapply_if_selected)."""
 import json
 import shutil
 import uuid
@@ -125,35 +126,28 @@ def test_apply_switch_then_original_is_byte_identical(redesign):
     assert _snapshot(root) == before
 
 
-def test_logo_and_hero_undo_independently(redesign):
+def test_hero_role_is_refused_and_the_site_hero_is_untouched(redesign):
+    """T11.1: AI hero generation was removed, so "hero" is not a swap role:
+    applying, restoring or reading the Original of one refuses and writes
+    nothing; a logo switch and Original leave the hero image as it was."""
     root = redesign
     before = _snapshot(root)
     cands = _candidates(root)
-    logo, hero = _sel("logo"), _sel("hero")
+    assert swap.SWAP_ROLES == ("logo",)
+    for call in (
+        lambda: swap.apply_selection(root, _sel("hero"), cands["hero-1"]),
+        lambda: swap.restore_original(root, _sel("hero")),
+        lambda: swap.original_image_file(root, "pro", "hero"),
+    ):
+        with pytest.raises(BrandSwapError):
+            call()
+    assert _snapshot(root) == before and not (root / "brand_swap" / "pro" / "hero.json").exists()
+
+    logo = _sel("logo")
     swap.apply_selection(root, logo, cands["logo-1"])
-    swap.apply_selection(root, hero, cands["hero-1"])
-    css = (root / "generated" / "pro" / "style.css").read_text()
-    assert css == '.banner{background-image:url("images/brand-hero.webp")}\n.other{background:url(images/other.png)}\n'
-    html = (root / "generated" / "pro" / "index.html").read_text()
-    assert "url('images/brand-hero.webp')" in html
-
+    assert (root / "generated" / "pro" / "style.css").read_text() == REDESIGN_CSS
+    assert f"url('images/{HERO}')" in (root / "generated" / "pro" / "index.html").read_text()
     swap.restore_original(root, logo)
-    html = (root / "generated" / "pro" / "index.html").read_text()
-    assert f'src="images/{LOGO}"' in html and "url('images/brand-hero.webp')" in html
-    assert not (root / "generated" / "pro" / "images" / "brand-logo.png").exists()
-
-    swap.restore_original(root, hero)
-    assert _snapshot(root) == before
-
-
-def test_redesign_hero_the_generator_did_not_use_is_not_used(redesign):
-    root = redesign
-    blueprint = {"meta": {}, "pages": [{"sections": {"hero": {"background_image": "snapshot/assets/zz99zz99_hero.jpg"}}}]}
-    _write(root / "blueprint" / "blueprint.json", json.dumps(blueprint))
-    before = _snapshot(root)
-    sel = _sel("hero")
-    swap.apply_selection(root, sel, _candidates(root)["hero-1"])
-    assert sel.details["dirs"] == {"preview": "not_used", "full": "not_used", "seo": "not_used"}
     assert _snapshot(root) == before
 
 
@@ -264,17 +258,24 @@ def test_new_site_uploaded_logo_overwritten_then_restored(new_site):
     assert _snapshot(root) == before
 
 
-def test_new_site_gradient_hero_gets_a_background_and_restores(new_site):
+def test_new_site_hero_anchor_is_left_alone_by_a_logo_switch(new_site):
+    """T11.1: the generator's data-rdw="hero" anchor stays; no AI hero is
+    ever injected (a logo switch and Original never touch it)."""
     root = new_site
     base = root / "generated" / "pro"
-    _write(base / "index.html", '<html><head><title>A</title></head><body><section class="hero" data-rdw="hero"><h1>Hi</h1></section></body></html>')
+    page = (
+        '<html><head><title>A</title></head><body><header><span data-rdw="logo">Acme</span></header>'
+        '<section class="hero" data-rdw="hero"><h1>Hi</h1></section></body></html>'
+    )
+    _write(base / "index.html", page)
     before = _snapshot(root)
-    sel = _sel("hero")
-    swap.apply_selection(root, sel, _candidates(root)["hero-1"])
+    sel = _sel("logo")
+    swap.apply_selection(root, sel, _candidates(root)["logo-1"])
     html = (base / "index.html").read_text()
-    assert '<style data-rdw-swap="hero">[data-rdw="hero"]{background-image:' in html
-    assert 'url("images/brand-hero.webp")' in html and html.count("</head>") == 1
-    assert (base / "images" / "brand-hero.webp").is_file()
+    assert '<section class="hero" data-rdw="hero"><h1>Hi</h1></section>' in html
+    assert 'data-rdw-swap="hero"' not in html and not (base / "images" / "brand-hero.webp").exists()
+    with pytest.raises(BrandSwapError):
+        swap.apply_selection(root, _sel("hero"), _candidates(root)["hero-1"])
     swap.restore_original(root, sel)
     assert _snapshot(root) == before
 
@@ -296,6 +297,37 @@ def test_reapply_without_selection_touches_nothing(redesign, db):
     assert _snapshot(redesign) == before
     assert not (redesign / "brand_swap").exists()
     assert (redesign / "downloads" / "pro.zip").exists()
+
+
+def test_reapply_skips_a_legacy_hero_selection(redesign, db, caplog):
+    """T11.1: a brand_image_selections row with the old "hero" role (no data
+    migration) is skipped silently by the re-apply hook: nothing written,
+    no brand_swap.reapply_failed warning."""
+    import logging
+
+    root = redesign
+    cands = _candidates(root)
+    user = User(email="legacy-hero@example.com")
+    db.add(user)
+    db.flush()
+    pid = uuid.uuid4()
+    batch = ImageBatch(
+        user_id=user.id, project_id=pid, tier="pro", run_number=1, role="hero", status="succeeded",
+        candidates=[{"id": "hero-1", "path": "brand_candidates/pro/1/hero-1.webp", "passed": True}],
+    )
+    db.add(batch)
+    db.flush()
+    db.add(BrandImageSelection(project_id=pid, tier="pro", role="hero", batch_id=batch.id, candidate_id="hero-1"))
+    db.flush()
+    assert cands["hero-1"].is_file()
+    before = _snapshot(root)
+    caplog.set_level(logging.WARNING)
+
+    assert swap.reapply_if_selected(db, root, pid, "pro") == []
+    assert swap.reapply_after_build(db, root, pid, "pro") == []
+    assert _snapshot(root) == before
+    assert (root / "downloads" / "pro.zip").exists()
+    assert not [r for r in caplog.records if getattr(r, "event", None) == "brand_swap.reapply_failed"]
 
 
 def test_reapply_updates_a_copy_built_after_the_switch(redesign, db):
@@ -407,7 +439,7 @@ def test_crash_mid_apply_still_restores_byte_identically(redesign, monkeypatch):
 def test_crash_during_the_first_apply_still_restores(redesign, monkeypatch):
     root = redesign
     before = _snapshot(root)
-    sel = _sel("hero")
+    sel = _sel("logo")
     real_write = swap._write
 
     def failing_second(path, text, _n=[0]):
@@ -418,8 +450,8 @@ def test_crash_during_the_first_apply_still_restores(redesign, monkeypatch):
 
     monkeypatch.setattr(swap, "_write", failing_second)
     with pytest.raises(OSError):
-        swap.apply_selection(root, sel, _candidates(root)["hero-1"])
-    assert (root / "brand_swap" / "pro" / "hero.json").is_file()
+        swap.apply_selection(root, sel, _candidates(root)["logo-1"])
+    assert (root / "brand_swap" / "pro" / "logo.json").is_file()
     assert sel.version == 0  # never reached _finish
     monkeypatch.setattr(swap, "_write", real_write)
     swap.restore_original(root, sel)

@@ -74,8 +74,7 @@ class AdminPhase2SettingsResponse(BaseModel):
     draft_expiry_days: AdminIntSettingResponse
     allow_people_in_images: AdminBoolSettingResponse
     image_cost_estimate_usd: AdminCostSettingResponse
-    # T10.1 (FR-P2-59, FR-P2-60), additive.
-    hero_generation_enabled: AdminBoolSettingResponse
+    # T10.1 (FR-P2-60), additive.
     logo_engine: AdminLogoEngineSettingResponse
 
 
@@ -101,7 +100,6 @@ class AdminPhase2SettingsUpdateRequest(BaseModel):
     image_cost_estimate_usd: float = Field(
         default=None, ge=0.0, le=IMAGE_COST_ESTIMATE_USD_MAX, allow_inf_nan=False
     )
-    hero_generation_enabled: StrictBool = None
     # Literal matches exact strings only ("SVG", 0 and null are rejected).
     logo_engine: LogoEngine = None
 

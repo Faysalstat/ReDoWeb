@@ -27,7 +27,7 @@ class BrandImageSelection(Base):
     - `version` is bumped on every apply and used as the preview's `?v=`
       cache-busting token.
     - `details` holds swap notes per output dir (e.g. `{"full": "not_used"}`
-      when the generator never used the hero), for the UI and admin view.
+      when the generator never used the logo), for the UI and admin view.
     """
 
     __tablename__ = "brand_image_selections"
@@ -40,7 +40,7 @@ class BrandImageSelection(Base):
         PGUUID(as_uuid=True), ForeignKey("projects.id"), nullable=False
     )
     tier: Mapped[str] = mapped_column(String(32), nullable=False)
-    # "logo" | "hero"
+    # "logo" ("hero" only on rows from before T11.1, ignored)
     role: Mapped[str] = mapped_column(String(16), nullable=False)
     batch_id: Mapped[uuid.UUID | None] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("image_batches.id"), nullable=True

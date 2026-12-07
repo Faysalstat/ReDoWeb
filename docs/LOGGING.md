@@ -64,7 +64,7 @@ To add a field to one line, use `logger.info("…", extra={"event": "x.y", "dura
 
 #### Phase 2 events (added 2026-11-29, T3.5; completed 2026-11-30, T9.3c)
 
-**Generate logo & hero** (`image_gen.*`). The run task (`workers/tasks_images.py`) opens a scope with `project_id`, `tier` and `run_number`, and each role thread adds `role`. So every nested line also carries them, including lines from `image_agent`, `openrouter_client` and moderation, and the `ai.call.*` lines of the image requests. No line carries the image prompt, the brief text (business name, description, style notes) or the moderation model's reason.
+**Generate logo** (`image_gen.*`; AI hero images were removed on 2026-12-06, T11.1, so `role` is `logo` or, for new sites, `section`). The run task (`workers/tasks_images.py`) opens a scope with `project_id`, `tier` and `run_number`, and each role thread adds `role`. So every nested line also carries them, including lines from `image_agent`, `openrouter_client` and moderation, and the `ai.call.*` lines of the image requests. No line carries the image prompt, the brief text (business name, description, style notes) or the moderation model's reason.
 
 | event | where | level |
 |---|---|---|
@@ -84,7 +84,7 @@ To add a field to one line, use `logger.info("…", extra={"event": "x.y", "dura
 | `image_gen.role_finished` | tasks_images: role, model, qc_model, status, passed, requested, cost_usd, qc_cost_usd | INFO |
 | `image_gen.charged` | image_credit_service.settle_run: user_id, credits (ledger key `image_regen:{project}:{tier}:{run}`) | INFO |
 | `image_gen.insufficient_credits` | tasks_images: the balance was too low at settlement, so the run failed uncharged. user_id | WARNING |
-| `image_gen.run_finished` | tasks_images: user_id, passed (logo + hero), charged, credits, included | INFO |
+| `image_gen.run_finished` | tasks_images: user_id, passed (logo only; section images don't count), charged, credits, included | INFO |
 | `image_gen.run_skipped` | tasks_images: rows no longer queued, or expired while running (statuses) | WARNING |
 | `image_gen.run_failed` / `image_gen.run_mark_failed` | tasks_images: unexpected error (traceback) / couldn't mark the rows failed | ERROR |
 | `image_gen.sections_applied` / `sections_skipped` / `sections_failed` | new sites: section images auto-applied (dirs) / not applied while a build runs / apply failed (never fails the run) | INFO / INFO / WARNING |

@@ -30,8 +30,7 @@ BRIEF = ia.ImageBrief(
 
 @pytest.fixture(autouse=True)
 def small_photo_targets(monkeypatch):
-    # Keep hero/section fixtures tiny; the real targets are 1920x1080 / 1200x900.
-    monkeypatch.setitem(ia.PHOTO_TARGETS, "hero", ((320, 180), 90))
+    # Keep section fixtures tiny; the real target is 1200x900.
     monkeypatch.setitem(ia.PHOTO_TARGETS, "section", ((200, 150), 75))
 
 
@@ -142,15 +141,21 @@ def test_all_pass_one_call_three_candidates(tmp_path):
     assert result.candidates[0].qc["notes"] == "internal note"  # admin view keeps it
 
 
-def test_hero_is_cropped_to_16_9_webp(tmp_path):
+def test_section_is_cropped_to_4_3_webp(tmp_path):
     gen = FakeGenerate(default=lambda: photo_bytes(500, 500))
     qc = FakeQc()
-    result = run(tmp_path, "hero", generate=gen, qc=qc, n=2)
+    result = run(tmp_path, "section", generate=gen, qc=qc, n=2, subjects=["Boiler repair"])
     assert result.status == "succeeded" and result.passed_count == 2
-    assert gen.calls[0]["aspect_ratio"] == "16:9"
+    assert gen.calls[0]["aspect_ratio"] == "4:3"
     assert all(c["mime"] == "image/webp" for c in qc.calls)
     saved = Image.open(tmp_path / result.candidates[0].path)
-    assert saved.format == "WEBP" and saved.size == (320, 180)
+    assert saved.format == "WEBP" and saved.size == (200, 150)
+
+
+def test_hero_role_is_refused(tmp_path):
+    """T11.1: AI hero images were removed."""
+    with pytest.raises(ValueError):
+        run(tmp_path, "hero", generate=FakeGenerate(default=photo_bytes), qc=FakeQc(), n=1)
 
 
 def test_logo_qc_sees_mark_on_white_but_file_stays_transparent(tmp_path):
@@ -165,7 +170,7 @@ def test_logo_qc_sees_mark_on_white_but_file_stays_transparent(tmp_path):
     assert saved.mode == "RGBA" and saved.getpixel((0, 0))[3] == 0
 
 
-@pytest.mark.parametrize("role", ["hero", "section"])
+@pytest.mark.parametrize("role", ["section"])
 def test_photo_qc_sees_the_saved_file(tmp_path, role):
     qc = FakeQc()
     result = run(tmp_path, role, generate=FakeGenerate(default=lambda: photo_bytes(400, 300)), qc=qc, n=1)
@@ -275,7 +280,7 @@ def test_tiny_or_off_centre_logo_mark_is_rejected(tmp_path):
 
 def test_photo_too_small_is_rejected(tmp_path):
     gen = FakeGenerate(default=lambda: photo_bytes(120, 60))  # shorter side below min, too small for 2x
-    result = run(tmp_path, "hero", generate=gen, qc=FakeQc(), n=1)
+    result = run(tmp_path, "section", generate=gen, qc=FakeQc(), n=1)
     assert result.status == "failed"
     assert [r["stage"] for r in result.rejected] == ["postprocess", "postprocess"]
 
@@ -322,13 +327,13 @@ def test_metadata_is_not_carried_into_the_file(tmp_path):
 def test_ids_unique_across_roles_and_runs(tmp_path):
     ids = []
     for run_no in (1, 2):
-        for role, data in (("logo", logo_bytes), ("hero", photo_bytes)):
+        for role, data in (("logo", logo_bytes), ("section", photo_bytes)):
             result = run(tmp_path, role, generate=FakeGenerate(default=data), qc=FakeQc(),
                          rel_dir=f"brand_candidates/pro/{run_no}", id_prefix=f"r{run_no}")
             ids += [c.id for c in result.candidates]
     assert len(ids) == 12 and len(set(ids)) == 12
     assert all(valid_candidate_id(i) for i in ids)
-    assert all(i.startswith(("r1-logo-", "r1-hero-", "r2-logo-", "r2-hero-")) for i in ids)
+    assert all(i.startswith(("r1-logo-", "r1-section-", "r2-logo-", "r2-section-")) for i in ids)
 
 
 @pytest.mark.parametrize("bad", ["../brand_candidates/pro/1", "/abs/dir", "brand_candidates\\pro\\1",
@@ -370,7 +375,7 @@ def test_sections_one_call_per_subject_and_subject_reaches_qc(tmp_path):
 
 def test_n_above_concurrency_cap_is_chunked(tmp_path):
     gen = FakeGenerate(default=photo_bytes)
-    result = run(tmp_path, "hero", generate=gen, qc=FakeQc(), n=5)
+    result = run(tmp_path, "section", generate=gen, qc=FakeQc(), n=5, subjects=["Boiler repair"])
     assert result.passed_count == 5
     assert [c["n"] for c in gen.calls] == [4, 1]
 

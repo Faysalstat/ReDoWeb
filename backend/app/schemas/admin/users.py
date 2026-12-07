@@ -63,7 +63,7 @@ class AdminUserDetailResponse(BaseModel):
 
 class AdminUserImageRunsResponse(BaseModel):
     """Phase 2 (T8.5): the user's post-purchase image runs. A run counts as
-    succeeded only when a logo or hero passed; failed/refused/stale runs
+    succeeded only when a logo passed; failed/refused/stale runs
     are never charged. `credits_charged` sums `charged_credits` per run."""
 
     user_id: str

@@ -3,8 +3,9 @@
 - brand_briefs table + the logo display-pref columns on
   brand_image_selections: metadata, SQLite round trip, and the migration run
   up and down against a stub SQLite schema (never a real database);
-- hero_generation_enabled (default off) and logo_engine (default svg) in
-  cost_settings, plus the admin phase2-settings endpoint;
+- logo_engine (default svg) in cost_settings, plus the admin
+  phase2-settings endpoint (hero_generation_enabled was removed with AI
+  hero generation in T11.1: not exposed, not accepted, an old row ignored);
 - logo_model in ai_model_settings: admin override, else the given tier's
   generation model, plus the admin endpoints.
 
@@ -179,31 +180,31 @@ def _admin(db) -> User:
     return admin
 
 
-def test_hero_generation_defaults_to_off(db_session):
-    assert get_settings().hero_generation_enabled_default == 0
-    assert cost_settings_service.get_hero_generation_enabled(db_session) is False
+def test_hero_generation_setting_is_gone(db_session):
+    """T11.1: AI hero generation was removed with its setting."""
+    assert not hasattr(get_settings(), "hero_generation_enabled_default")
+    assert not hasattr(cost_settings_service, "get_hero_generation_enabled")
+    assert "hero_generation_enabled" not in cost_settings_service.PHASE2_SETTING_KEYS
+    admin = _admin(db_session)
+    with pytest.raises(ValueError):
+        cost_settings_service.set_phase2_setting("hero_generation_enabled", True, admin.id, db_session)
 
 
 def test_logo_engine_defaults_to_svg(db_session):
     assert cost_settings_service.get_logo_engine(db_session) == "svg"
 
 
-def test_hero_and_engine_overrides(db_session):
+def test_engine_overrides(db_session):
     admin = _admin(db_session)
-    cost_settings_service.set_phase2_setting("hero_generation_enabled", True, admin.id, db_session)
     cost_settings_service.set_phase2_setting("logo_engine", "image", admin.id, db_session)
     db_session.commit()
 
-    assert cost_settings_service.get_hero_generation_enabled(db_session) is True
     assert cost_settings_service.get_logo_engine(db_session) == "image"
-    assert db_session.get(CostSetting, "hero_generation_enabled").value == 1.0
     assert db_session.get(CostSetting, "logo_engine").value == 1.0
 
     cost_settings_service.set_phase2_setting("logo_engine", "svg", admin.id, db_session)
-    cost_settings_service.set_phase2_setting("hero_generation_enabled", False, admin.id, db_session)
     db_session.commit()
     assert cost_settings_service.get_logo_engine(db_session) == "svg"
-    assert cost_settings_service.get_hero_generation_enabled(db_session) is False
 
 
 @pytest.mark.parametrize("bad", ["png", "", None, 1, True])
@@ -326,35 +327,45 @@ def test_settings_get_shows_new_defaults(client):
 
     body = http.get(SETTINGS_URL).json()
 
-    assert body["hero_generation_enabled"]["value"] is False
-    assert body["hero_generation_enabled"]["is_default"] is True
+    assert "hero_generation_enabled" not in body
     assert body["logo_engine"]["value"] == "svg"
     assert body["logo_engine"]["is_default"] is True
+
+
+def test_settings_get_ignores_a_legacy_hero_row(client):
+    """T11.1: a stored hero_generation_enabled row is simply no longer read."""
+    http, make, _ = client
+    with make() as db:
+        db.add(CostSetting(key="hero_generation_enabled", value=1.0))
+        db.commit()
+
+    response = http.get(SETTINGS_URL)
+
+    assert response.status_code == 200
+    assert "hero_generation_enabled" not in response.json()
 
 
 def test_settings_put_round_trip(client):
     http, make, admin_id = client
 
-    response = http.put(SETTINGS_URL, json={"hero_generation_enabled": True, "logo_engine": "image"})
+    response = http.put(SETTINGS_URL, json={"logo_engine": "image"})
 
     assert response.status_code == 200
     body = response.json()
-    assert body["hero_generation_enabled"]["value"] is True
     assert body["logo_engine"] == {**body["logo_engine"], "value": "image", "is_default": False,
                                    "updated_by_admin_id": str(admin_id)}
     assert body["image_regen_credits"]["is_default"] is True
     assert http.get(SETTINGS_URL).json() == body
     with make() as db:
         assert cost_settings_service.get_logo_engine(db) == "image"
-        assert cost_settings_service.get_hero_generation_enabled(db) is True
 
 
 @pytest.mark.parametrize(
     "payload",
     [
-        {"hero_generation_enabled": 1},
-        {"hero_generation_enabled": "true"},
-        {"hero_generation_enabled": None},
+        # T11.1: the removed hero setting is an unknown key now.
+        {"hero_generation_enabled": True},
+        {"hero_generation_enabled": False},
         {"logo_engine": "png"},
         {"logo_engine": "SVG"},
         {"logo_engine": ""},

@@ -213,7 +213,7 @@ export class NewSiteWizardComponent implements OnInit, OnDestroy {
     if (isImageStep(step.id)) {
       // Nothing to PATCH: an upload is already on the draft, "after I buy"
       // is nothing selected.
-      const imageErrors = validateImageStep(this.images()[step.id]);
+      const imageErrors = validateImageStep(this.images()[step.id], step.id);
       this.errors.set(imageErrors);
       this.saveError.set('');
       if (Object.keys(imageErrors).length) {

@@ -3,7 +3,7 @@
 **Design a new website + AI logo/hero image agent**
 
 - Status: **in progress** (build status: [phase2-workflow.md](phase2-workflow.md))
-- Written: 2026-11-26, from a requirements interview (2026-11-22) and a code-compatibility review (2026-11-24). **Revised 2026-11-28 (R2, below): AI images move to after purchase. Revised 2026-11-30 (R3): editable logo brief, exact brand name added by code, hero off by default. R4: SVG logo engine adapted from an MIT skill, image model as fallback.**
+- Written: 2026-11-26, from a requirements interview (2026-11-22) and a code-compatibility review (2026-11-24). **Revised 2026-11-28 (R2, below): AI images move to after purchase. Revised 2026-11-30 (R3): editable logo brief, exact brand name added by code, hero off by default. R4: SVG logo engine adapted from an MIT skill, image model as fallback. As built 2026-12-06 (T11.1): AI hero generation removed entirely (see FR-P2-59).**
 - Relationship to v1: this PRD *adds to* [PRD.md](PRD.md). Everything in PRD.md and in CLAUDE.md's "Settled decisions" still applies unless a section below names a change explicitly. Section 10 lists what must not break.
 
 ---
@@ -78,7 +78,7 @@
 
 ## R4 — Revision 2026-11-30: SVG logo engine (adapted from an MIT skill)
 
-**Decision (user, 2026-11-30).** Logos are designed as **vector SVG written by a text model**, following the approach of the MIT-licensed `logo-design-skill` (github.com/kaankiziltug/logo-design-skill). The Gemini image path stays as a fallback. R3 still applies: the editable brief, the exact name added by code, logo only, and the hero off by default.
+**Decision (user, 2026-11-30).** Logos are designed as **vector SVG written by a text model**, following the approach of the MIT-licensed `logo-design-skill` (github.com/kaankiziltug/logo-design-skill). The Gemini image path stays as a fallback. R3 still applies: the editable brief, the exact name added by code, logo only, and the hero off by default (since 2026-12-06 the AI hero is removed entirely, see FR-P2-59).
 
 - **FR-P2-60 — Engine setting.** Admin `logo_engine` = `svg` (default) | `image`. The `image` value runs today's image-model logo path unchanged.
 - **FR-P2-61 — Logo model.** Admin `logo_model`, a text model on OpenRouter; the default is a strong coding-capable model. Test runs use `openai/gpt-4o-mini`.
@@ -144,6 +144,8 @@
   - the price is unchanged (first run included, then 2 credits per run).
 
   Section images follow the existing `section_image_count` setting; set it to 0 to keep runs logo-only. Turning the hero back on needs no code change.
+
+  **As built, 2026-12-06 (T11.1, user decision "keep it simple"): AI hero generation is removed.** `hero_generation_enabled` and its admin toggle are gone. A run is the logo, plus section images for new sites. Only the logo can be switched, and only a logo pass is charged. The panel says **Generate logo**. Hero *uploads* are unchanged: the submission pop-up, the wizard step (its "later" option now reads "Use a colour gradient"), `brand_hero_path`, and the `RDW_HERO` anchors. Older `image_batches` / `brand_image_selections` rows with role `hero` stay in the DB (no data migration). The owner routes and the full-site/SEO re-apply ignore them. The admin run history still lists them.
 
 **Unchanged:** the purchase gating, credit rules, switching and Original, the quality check (a logo symbol must still contain no text), and redesign/new-site rendering without a selection.
 

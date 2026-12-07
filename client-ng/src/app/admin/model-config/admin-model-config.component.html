@@ -62,7 +62,7 @@
     }
 
     <h2 class="display" style="font-size: 20px; margin-top: calc(1.5 * var(--leading))">Image model</h2>
-    <p class="sub">Generates logo, hero and section images for new sites.</p>
+    <p class="sub">Generates logos (image engine) and section images for new sites.</p>
     @if (imageModel(); as im) {
       <div class="row" style="gap: var(--space-2); margin-top: var(--space-3); flex-wrap: wrap">
         <input class="input" type="text" maxlength="128" style="width: 280px" [ngModel]="imageDraft()" (ngModelChange)="imageDraft.set($event)" />

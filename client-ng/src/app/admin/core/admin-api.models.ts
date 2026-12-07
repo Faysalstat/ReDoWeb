@@ -234,7 +234,7 @@ export interface AdminUserDetailResponse {
 }
 
 /** GET /admin/users/{id}/image-runs (Phase 2, T8.5). A run succeeded only
- * when a logo or hero passed; failed runs are never charged. */
+ * when a logo passed; failed runs are never charged. */
 export interface AdminUserImageRunsResponse {
   user_id: string;
   included_runs: number;
@@ -420,8 +420,6 @@ export interface AdminPhase2SettingsResponse {
   draft_expiry_days: AdminCostSettingResponse;
   allow_people_in_images: AdminBoolSettingResponse;
   image_cost_estimate_usd: AdminCostSettingResponse;
-  /** FR-P2-59: off by default (runs make logos only). */
-  hero_generation_enabled: AdminBoolSettingResponse;
   /** FR-P2-60. */
   logo_engine: AdminLogoEngineSettingResponse;
 }
@@ -438,13 +436,12 @@ export interface AdminLogoEngineSettingResponse {
 /** The numeric settings only: the bool and enum controls are kept out. */
 export type AdminPhase2NumericKey = Exclude<
   keyof AdminPhase2SettingsResponse,
-  'allow_people_in_images' | 'hero_generation_enabled' | 'logo_engine'
+  'allow_people_in_images' | 'logo_engine'
 >;
 
 /** Partial update: only the keys sent change. */
 export type AdminPhase2SettingsUpdateRequest = Partial<Record<AdminPhase2NumericKey, number>> & {
   allow_people_in_images?: boolean;
-  hero_generation_enabled?: boolean;
   logo_engine?: AdminLogoEngine;
 };
 

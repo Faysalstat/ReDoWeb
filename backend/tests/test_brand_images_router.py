@@ -226,7 +226,7 @@ def test_expired_previews_keep_a_purchased_tier(env, client):
 def test_list_shows_runs_candidates_selection_quote_and_v(env, client):
     _purchase(env)
     _add_run(env, 1)
-    _add_run(env, 1, role="hero")
+    _add_run(env, 1, role="section")
     _add_run(env, 2, status="running", candidates=[], quoted_credits=2, is_free=False)
 
     body = client.get(BASE).json()
@@ -237,13 +237,12 @@ def test_list_shows_runs_candidates_selection_quote_and_v(env, client):
     assert body["selections"] == [
         {"role": "logo", "candidate_id": None, "batch_id": None, "version": 0, "applied_at": None, "dirs": {},
          "original_image_url": f"{BASE}/original/logo"},
-        {"role": "hero", "candidate_id": None, "batch_id": None, "version": 0, "applied_at": None, "dirs": {},
-         "original_image_url": None},
     ]
+    assert "hero_enabled" not in body  # T11.1: the field went with the setting
     assert [r["run_number"] for r in body["runs"]] == [2, 1]
     run1 = body["runs"][1]
     assert run1["status"] == "succeeded" and run1["included"] is True
-    assert run1["roles"] == {"logo": "succeeded", "hero": "succeeded"}
+    assert run1["roles"] == {"logo": "succeeded", "section": "succeeded"}
     by_id = {c["candidate_id"]: c for c in run1["candidates"]}
     assert by_id["logo1a"]["image_url"] == f"{BASE}/logo1a" and by_id["logo1a"]["qc"] == {"score": 8}
     assert by_id["logo1b"]["passed"] is False and by_id["logo1b"]["image_url"] is None
@@ -258,19 +257,33 @@ def test_list_with_no_run_quotes_the_included_run(env, client):
     assert body["runs"] == []
 
 
-@pytest.mark.parametrize("enabled", [False, True])
-def test_get_reports_whether_the_hero_is_generated(env, client, monkeypatch, enabled):
-    # T10.5 (additive): the panel hides the Hero row while the hero is off.
-    from app.services import cost_settings_service
-
-    monkeypatch.setattr(cost_settings_service, "get_hero_generation_enabled", lambda db=None: enabled)
+def test_legacy_hero_rows_are_ignored_by_get_serve_and_select(env, client):
+    """T11.1: image_batches / brand_image_selections rows with the old
+    "hero" role stay in the DB (no data migration) and the owner routes
+    ignore them: no 500, not listed, not served, not switchable."""
     _purchase(env)
-    assert client.get(BASE).json()["hero_enabled"] is enabled
+    _add_run(env, 1)
+    hero_batch = _add_run(env, 1, role="hero")
+    _add_run(env, 2, role="hero", is_free=False)  # a run with only a legacy hero row
+    with env.factory() as db:
+        db.add(BrandImageSelection(project_id=PID, tier=TIER, role="hero", batch_id=hero_batch,
+                                   candidate_id="hero1a", version=3, original_ref="hero.png"))
+        db.commit()
 
+    resp = client.get(BASE)
 
-def test_get_hero_enabled_follows_the_default_off_setting(env, client):
-    _purchase(env)
-    assert client.get(BASE).json()["hero_enabled"] is False
+    assert resp.status_code == 200
+    body = resp.json()
+    assert [s["role"] for s in body["selections"]] == ["logo"]
+    assert [r["run_number"] for r in body["runs"]] == [1]
+    assert body["runs"][0]["roles"] == {"logo": "succeeded"}
+    assert {c["role"] for c in body["runs"][0]["candidates"]} == {"logo"}
+    assert body["status"] == "succeeded"
+    assert client.get(f"{BASE}/hero1a").status_code == 404
+    assert client.get(f"{BASE}/original/hero").status_code == 404
+    assert client.post(f"{BASE}/select", json={"role": "hero", "candidate_id": "hero1a"}).status_code == 422
+    assert client.post(f"{BASE}/select", json={"role": "logo", "candidate_id": "hero1a"}).status_code == 404
+    assert _index(env) == ORIGINAL_INDEX
 
 
 # --- serve ------------------------------------------------------------------------
@@ -335,7 +348,8 @@ def test_select_logs_one_image_gen_applied_per_switch(env, client, caplog):
     client.post(f"{BASE}/select", json={"role": "logo", "candidate_id": "logo1a"})
     client.post(f"{BASE}/select", json={"role": "logo", "candidate_id": None})
     client.post(f"{BASE}/select", json={"role": "logo", "candidate_id": None})  # no-op
-    client.post(f"{BASE}/select", json={"role": "hero", "candidate_id": None})  # no-op, no row
+    # T11.1: hero is no longer a switchable role.
+    assert client.post(f"{BASE}/select", json={"role": "hero", "candidate_id": None}).status_code == 422
     assert client.post(f"{BASE}/select", json={"role": "logo", "candidate_id": "logo1b"}).status_code == 404
 
     events = applied()
@@ -346,7 +360,7 @@ def test_select_logs_one_image_gen_applied_per_switch(env, client, caplog):
 
 def test_select_original_without_any_switch_writes_nothing(env, client):
     _purchase(env)
-    resp = client.post(f"{BASE}/select", json={"role": "hero", "candidate_id": None})
+    resp = client.post(f"{BASE}/select", json={"role": "logo", "candidate_id": None})
     assert resp.status_code == 200 and resp.json()["v"] == 0
     with env.factory() as db:
         assert db.query(BrandImageSelection).count() == 0
@@ -356,9 +370,10 @@ def test_select_original_without_any_switch_writes_nothing(env, client):
 def test_select_refuses_bad_role_failed_or_other_role_candidate(env, client):
     _purchase(env)
     _add_run(env)
-    _add_run(env, 1, role="hero")
-    assert client.post(f"{BASE}/select", json={"role": "section", "candidate_id": "logo1a"}).status_code == 422
-    for role, cid in (("logo", "logo1b"), ("hero", "logo1a"), ("logo", "../../x")):
+    _add_run(env, 1, role="section")
+    for role in ("section", "hero"):  # T11.1: logo is the only switchable role
+        assert client.post(f"{BASE}/select", json={"role": role, "candidate_id": "logo1a"}).status_code == 422
+    for role, cid in (("logo", "logo1b"), ("logo", "section1a"), ("logo", "../../x")):
         assert client.post(f"{BASE}/select", json={"role": role, "candidate_id": cid}).status_code == 404
     assert _index(env) == ORIGINAL_INDEX
     with env.factory() as db:
@@ -549,8 +564,6 @@ def start_env(env, monkeypatch):
     from app.services import cost_settings_service, image_credit_service
 
     env.enqueued = []
-    # Pre-M10 coverage with the hero on; hero off (the default) is tested below.
-    monkeypatch.setattr(cost_settings_service, "get_hero_generation_enabled", lambda db=None: True)
     monkeypatch.setattr(image_credit_service, "_lock_project", lambda db, pid: env.project)
     monkeypatch.setattr(router_mod, "enqueue", lambda db, task, payload: env.enqueued.append((task, payload)))
     return env
@@ -583,22 +596,19 @@ def test_start_first_run_is_included_and_enqueues_the_task(start_env, client):
     assert resp.json() == {"run_number": 1, "quoted_credits": 0}
     assert start_env.enqueued == [("run_brand_images", {"project_id": str(PID), "tier": TIER, "run_number": 1})]
     rows = _batches(start_env, 1)
-    assert sorted(r.role for r in rows) == ["hero", "logo"]  # redesign: no section row
+    assert [r.role for r in rows] == ["logo"]  # redesign: no section row, never a hero row (T11.1)
     assert {r.status for r in rows} == {"queued"} and {r.quoted_credits for r in rows} == {0}
 
 
-def test_start_with_the_hero_off_creates_no_hero_row(start_env, client, monkeypatch):
-    """T10.4 / FR-P2-59: hero_generation_enabled off (the default, see
-    test_phase2_r4_logo_settings) -> logo only, plus the section row for a
-    new site."""
-    from app.services import cost_settings_service
-
-    monkeypatch.setattr(cost_settings_service, "get_hero_generation_enabled", lambda db=None: False)
+def test_start_never_creates_a_hero_row(start_env, client):
+    """T11.1: AI hero generation was removed -> logo only, plus the section
+    row for a new site."""
     _purchase(start_env)
     assert client.post(BASE).status_code == 200
     assert [r.role for r in _batches(start_env, 1)] == ["logo"]
     with start_env.factory() as db:
         assert brand_images_service.run_roles(db, "new") == ["logo", "section"]
+        assert brand_images_service.run_roles(db, "redesign") == ["logo"]
 
 
 def test_start_new_site_adds_a_section_row_capped_and_off_at_zero(start_env, client, monkeypatch):
@@ -607,12 +617,12 @@ def test_start_new_site_adds_a_section_row_capped_and_off_at_zero(start_env, cli
     _purchase(start_env)
     start_env.project.kind = "new"
     client.post(BASE)
-    assert sorted(r.role for r in _batches(start_env, 1)) == ["hero", "logo", "section"]
+    assert sorted(r.role for r in _batches(start_env, 1)) == ["logo", "section"]
 
     monkeypatch.setattr(cost_settings_service, "get_section_image_count", lambda db=None: 0)
     with start_env.factory() as db:
-        assert brand_images_service.run_roles(db, "new") == ["logo", "hero"]
-        assert brand_images_service.run_roles(db, "redesign") == ["logo", "hero"]
+        assert brand_images_service.run_roles(db, "new") == ["logo"]
+        assert brand_images_service.run_roles(db, "redesign") == ["logo"]
     monkeypatch.setattr(cost_settings_service, "get_section_image_count", lambda db=None: 9)
     with start_env.factory() as db:
         assert brand_images_service.section_count(db, "new") == 3
@@ -624,7 +634,7 @@ def test_start_409_while_a_run_is_active(start_env, client):
     assert client.post(BASE).status_code == 200
     resp = client.post(BASE)
     assert resp.status_code == 409
-    assert len(_batches(start_env)) == 2 and len(start_env.enqueued) == 1
+    assert len(_batches(start_env)) == 1 and len(start_env.enqueued) == 1
 
 
 def test_start_402_with_shortfall_when_a_paid_run_is_above_the_balance(start_env, client):
@@ -661,8 +671,8 @@ def test_get_shows_a_stale_run_as_failed_and_not_active_without_writing(start_en
     body = client.get(BASE).json()
 
     assert body["run_active"] is False and body["status"] == "failed"
-    assert body["runs"][0]["roles"] == {"logo": "failed", "hero": "failed"}
-    assert sorted(r.status for r in _batches(start_env)) == ["queued", "running"]  # GET wrote nothing
+    assert body["runs"][0]["roles"] == {"logo": "failed"}
+    assert sorted(r.status for r in _batches(start_env)) == ["running"]  # GET wrote nothing
     # start_run then expires it and the new run is still the included one.
     assert client.post(BASE).json() == {"run_number": 2, "quoted_credits": 0}
 
@@ -673,7 +683,9 @@ def test_get_shows_a_stale_run_as_failed_and_not_active_without_writing(start_en
         (_rows("running", created_at=datetime.now(timezone.utc) - timedelta(hours=2)), "failed"),
         (_rows("running", created_at=datetime.now(timezone.utc)), "running"),
         (_rows("succeeded", role="section") + _rows("failed", "refused"), "failed"),
-        (_rows("succeeded", role="hero") + _rows("succeeded", role="section"), "succeeded"),
+        (_rows("succeeded", role="logo") + _rows("succeeded", role="section"), "succeeded"),
+        # T11.1: a legacy hero row never makes a run succeeded.
+        (_rows("succeeded", role="hero") + _rows("succeeded", role="section"), "failed"),
     ],
 )
 def test_brand_images_status_stale_and_section_only(rows, expected):
@@ -719,8 +731,6 @@ def test_original_overwritten_at_the_stable_name_comes_from_the_backup(env, clie
 
 def test_no_original_image_is_null_and_404(env, client):
     _purchase(env)
-    body = client.get(BASE).json()
-    assert body["selections"][1]["role"] == "hero" and body["selections"][1]["original_image_url"] is None
     assert client.get(f"{BASE}/original/hero").status_code == 404
     # A missing file is "no original" too.
     (env.root / "generated" / TIER / "images" / "logo.png").unlink()

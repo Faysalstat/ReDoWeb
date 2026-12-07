@@ -3,7 +3,16 @@ import { FormsModule } from '@angular/forms';
 
 import { DraftImageRole, IndustryItem } from '../../../core/redowebs-api.models';
 import { styleCardLabel } from './style-cards';
-import { BrandImageState, GOALS, PAGE_OPTIONS, StepErrors, StepId, WizardForm, emptyImageState } from './wizard-form';
+import {
+  BrandImageState,
+  GOALS,
+  LATER_OPTION,
+  PAGE_OPTIONS,
+  StepErrors,
+  StepId,
+  WizardForm,
+  emptyImageState,
+} from './wizard-form';
 
 interface SummaryRow {
   step: StepId;
@@ -115,6 +124,6 @@ export class ReviewStepComponent {
     const state = this.images()[role];
     return state.selectedId
       ? { step: role, label, value: 'Uploaded', thumb: state.thumbUrl }
-      : { step: role, label, value: 'Create with AI after I buy' };
+      : { step: role, label, value: LATER_OPTION[role] };
   }
 }

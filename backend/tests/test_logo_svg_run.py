@@ -1,6 +1,6 @@
 """Phase 2 T10.4: the image run task with the M10 defaults: the SVG logo
-engine (logo_engine="svg") and the hero off (hero_generation_enabled=False),
-the saved logo brief, "Generate 3 more" concepts, and the image engine's
+engine (logo_engine="svg"), no hero role (AI hero generation was removed in
+T11.1), the saved logo brief, "Generate 3 more" concepts, and the image engine's
 added Pillow lockup. Reuses test_tasks_images' env (SQLite tables, fakes for
 moderation / image model / QC); the SVG agent runs for real with a fake
 chat. No AI or HTTP calls."""
@@ -33,7 +33,6 @@ from tests.test_tasks_images import (  # noqa: F401  (fixtures)
 
 @pytest.fixture
 def svg_env(env, monkeypatch):
-    monkeypatch.setattr(cost_settings_service, "get_hero_generation_enabled", lambda db=None: False)
     monkeypatch.setattr(cost_settings_service, "get_logo_engine", lambda db=None: "svg")
     monkeypatch.setattr(model_config_service, "get_logo_model", lambda tier, db=None: f"logo-model-{tier}")
     env.chat = FakeChat()
@@ -58,7 +57,7 @@ def test_default_run_is_svg_logo_only_and_included(svg_env, caplog):
 
     assert result["status"] == "succeeded" and result["passed"] == 3
     rows = _rows(svg_env, 1)
-    assert set(rows) == {"logo"}  # hero off: no hero row
+    assert set(rows) == {"logo"}  # no hero row (T11.1)
     logo = rows["logo"]
     assert logo.status == "succeeded" and logo.is_free and logo.charged_credits == 0
     assert svg_env.batch_calls == []  # run_batch (image model) never called
@@ -102,7 +101,7 @@ def test_generate_3_more_passes_previous_concepts_and_is_charged(svg_env):
     assert txn.amount == -2 and _balance(svg_env) == 0
 
 
-def test_failed_svg_logo_with_hero_off_is_free_and_keeps_the_included_run(svg_env):
+def test_failed_svg_logo_is_free_and_keeps_the_included_run(svg_env):
     svg_env.svg_qc = FakeQc(False, False, False)
     _start(svg_env)
     assert _run(svg_env, 1)["status"] == "failed"
@@ -200,15 +199,29 @@ def test_pillow_lockup_failure_keeps_the_candidate(svg_env, monkeypatch):
         assert "variants" not in c
 
 
-def test_hero_on_with_svg_engine_runs_both(svg_env, monkeypatch):
-    monkeypatch.setattr(cost_settings_service, "get_hero_generation_enabled", lambda db=None: True)
+def test_new_site_svg_run_is_logo_plus_sections_and_charges_the_logo_only(svg_env, monkeypatch):
+    """T11.1: a new site's run is the SVG logo + the section images (no
+    hero); only the logo pass counts as `passed` (sections are a bonus)."""
+    import types
+
+    from tests.test_image_batch import FakeGenerate, photo_bytes
+
+    svg_env.project.kind = "new"
+    monkeypatch.setattr(
+        tasks_images.draft_service, "load_project_draft",
+        lambda db, project: types.SimpleNamespace(answers={"business_name": "Acme"}),
+    )
+    monkeypatch.setattr(tasks_images, "generate_images", FakeGenerate(default=photo_bytes))
     _start(svg_env)
-    assert _run(svg_env, 1)["passed"] == 6
-    assert set(_rows(svg_env, 1)) == {"logo", "hero"}
-    assert [c["role"] for c in svg_env.batch_calls] == ["hero"]
-    assert sorted((p, m) for p, m, _ in svg_env.usage) == sorted([
-        ("image_generation", f"logo-model-{TIER}"), ("image_generation", "img-model"),
-        ("image_moderation", "mod-model"), ("image_qc", "qc-model"), ("image_qc", "qc-model")])
+
+    result = _run(svg_env, 1)
+
+    assert result["passed"] == 3
+    rows = _rows(svg_env, 1)
+    assert set(rows) == {"logo", "section"} and rows["section"].status == "succeeded"
+    assert [c["role"] for c in svg_env.batch_calls] == ["section"]
+    assert len(svg_env.svg_calls) == 1
+    assert sum(r.charged_credits for r in rows.values()) == 0 and _regen(svg_env) == []
 
 
 def test_previous_concepts_reads_the_last_runs_only(svg_env):

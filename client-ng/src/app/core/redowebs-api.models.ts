@@ -171,7 +171,7 @@ export interface ProjectTierActions {
   /** Live progress of the latest SEO run (user-facing slice; the full log
    * incl. debug entries is admin-only). */
   seo_progress?: JobProgress | null;
-  /** Phase 2 R2: "Generate logo & hero" is offered on this purchased tier. */
+  /** Phase 2 R2: "Generate logo" is offered on this purchased tier. */
   brand_images_available?: boolean;
   /** Phase 2 R2: the newest image run's status. */
   brand_images_status?: TierActionStatus;
@@ -413,9 +413,10 @@ export interface IndustriesResponse {
   industries: IndustryItem[];
 }
 
-// --- Phase 2 R2: post-purchase "Generate logo & hero" (schemas/brand_images.py) ---
+// --- Phase 2 R2: post-purchase "Generate logo" (schemas/brand_images.py) ---
 
-export type BrandImageRole = 'logo' | 'hero';
+/** AI hero images were removed (T11.1): the logo is the only switchable role. */
+export type BrandImageRole = 'logo';
 
 export interface BrandImageCandidate {
   candidate_id: string;
@@ -472,9 +473,6 @@ export interface BrandImagesResponse {
   runs: BrandImageRun[];
   /** T10.7: the logo's "Show name in logo" / Auto-Light-Dark prefs. */
   logo_display?: LogoDisplayState | null;
-  /** T10.5: false while the admin has hero generation off -- runs make
-   * logos only. Missing (older backend) counts as on. */
-  hero_enabled?: boolean;
 }
 
 export type LogoTheme = 'auto' | 'light' | 'dark';

@@ -1,6 +1,6 @@
 """Phase 2 / M0 -- image-model trial (docs/phase2-implementation-plan.md).
 
-Generates logo, hero and section-image candidates for a set of made-up
+Generates logo and section-image candidates for a set of made-up
 business briefs across one or more OpenRouter image models, then writes a
 scoring page (report.html) plus per-call latency/cost data. The point is to
 pick the default `image_model` and settle the prompt wording on evidence
@@ -88,7 +88,8 @@ STYLE_CARDS: dict[str, dict[str, str]] = {
     },
 }
 
-ROLE_ASPECT = {"logo": "1:1", "hero": "16:9", "section": "4:3"}
+# AI hero images were removed (T11.1, 2026-12-06).
+ROLE_ASPECT = {"logo": "1:1", "section": "4:3"}
 
 SAFETY_CLAUSE = (
     "Original design that does not resemble any existing brand, logo or trademark. "
@@ -123,13 +124,6 @@ def build_prompt(role: str, brief: dict, *, allow_people: bool, subject: str | N
             "No text, no letters, no initials, no numbers. "
             "No shadows, no gradients, no texture, no 3D effects, no mockup, no frame. "
             f"{SAFETY_CLAUSE} Square image."
-        )
-    if role == "hero":
-        return (
-            f"A wide website hero image for \"{name}\", a {industry.lower()} business: {description} "
-            f"Style: {build_style_block(brief)}. "
-            "Composition: main subject on the right third, calm uncluttered space on the left for a headline overlay. "
-            f"High quality, realistic, professional. {NO_TEXT_CLAUSE}{people} {SAFETY_CLAUSE} Landscape 16:9."
         )
     if role == "section":
         return (
@@ -479,8 +473,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--models", default="", help="comma-separated OpenRouter model ids")
     parser.add_argument("--briefs", default="all", help="comma-separated brief ids from the fixture, or 'all'")
     parser.add_argument("--briefs-file", default=str(DEFAULT_BRIEFS))
-    parser.add_argument("--roles", default="logo,hero,section", help="any of logo,hero,section")
-    parser.add_argument("--n", type=int, default=4, help="candidates per logo/hero (default 4)")
+    parser.add_argument("--roles", default="logo,section", help="any of logo,section")
+    parser.add_argument("--n", type=int, default=4, help="candidates per logo (default 4)")
     parser.add_argument("--sections", type=int, default=2, help="section images per brief (default 2)")
     parser.add_argument("--allow-people", action="store_true", help="drop the no-people clause (to compare)")
     parser.add_argument("--no-image-config", action="store_true", help="don't send image_config.aspect_ratio")

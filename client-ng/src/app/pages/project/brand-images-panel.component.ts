@@ -42,9 +42,9 @@ function isTransient(err: unknown): boolean {
 /** Start / switch answered 429 (backend rate limit). */
 const RATE_LIMITED_MESSAGE = "You're doing that a lot — please wait a minute and try again.";
 
+/** Switchable roles. AI hero images were removed (T11.1, 2026-12-06). */
 const ROLES: { role: BrandImageRole; label: string }[] = [
   { role: 'logo', label: 'Logo' },
-  { role: 'hero', label: 'Hero' },
 ];
 
 type StartError = { kind: 'credits'; detail: InsufficientCreditsDetail } | { kind: 'message'; text: string };
@@ -92,9 +92,9 @@ export class InViewDirective implements OnDestroy {
   }
 }
 
-/** Post-purchase "Generate logo & hero" (PRD-phase2 R2 FR-P2-46..52):
+/** Post-purchase "Generate logo" (PRD-phase2 R2 FR-P2-46..52):
  * start a run (first one included, later ones cost credits), poll it while
- * it runs, then pick Original or a candidate per role. Candidate images
+ * it runs, then pick Original or a logo candidate. Candidate images
  * need the bearer token, so they're fetched as blobs and shown through
  * object URLs (revoked on reset and destroy). Only rendered by the project
  * page for a purchased tier. */
@@ -106,7 +106,7 @@ export class InViewDirective implements OnDestroy {
     <div class="mt-5 p-4 rounded-xl border border-border/40 bg-card/30" role="group" aria-labelledby="brand-images-title">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div class="min-w-0">
-          <h3 id="brand-images-title" class="text-sm font-semibold">{{ heroEnabled() ? 'Logo & hero image' : 'Logo' }}</h3>
+          <h3 id="brand-images-title" class="text-sm font-semibold">Logo</h3>
           <p class="text-xs text-muted-foreground mt-0.5">Let AI create new options for this design, then pick the ones you like.</p>
         </div>
         @if (data(); as d) {
@@ -170,7 +170,7 @@ export class InViewDirective implements OnDestroy {
 
       @if (confirming(); as cost) {
         <div class="mt-4 flex flex-col sm:flex-row sm:items-center gap-3 p-3 rounded-lg border border-yellow-400/30 bg-yellow-400/5 text-sm" role="alert">
-          <p class="flex-1">{{ heroEnabled() ? 'Generate 3 more of each' : 'Generate 3 more logos' }} for <b>{{ cost }} credits</b>? You're only charged if new images are created.</p>
+          <p class="flex-1">Generate 3 more logos for <b>{{ cost }} credits</b>? You're only charged if new images are created.</p>
           <div class="flex gap-2">
             <button uiButton size="sm" type="button" (click)="start()">Generate for {{ cost }} credits</button>
             <button uiButton size="sm" variant="ghost" type="button" (click)="confirming.set(null)">Cancel</button>
@@ -192,7 +192,7 @@ export class InViewDirective implements OnDestroy {
       <div aria-live="polite">
         @if (data()?.run_active) {
           <p class="mt-4 flex items-center gap-2 text-sm text-primary">
-            <lucide-icon [img]="icons.Loader2" class="w-4 h-4 animate-spin" /> {{ heroEnabled() ? 'Creating your logo and hero images…' : 'Creating your logos…' }}
+            <lucide-icon [img]="icons.Loader2" class="w-4 h-4 animate-spin" /> Creating your logos…
           </p>
         } @else if (latestFailure(); as message) {
           <p class="mt-4 text-sm text-yellow-300">{{ message }}</p>
@@ -211,7 +211,7 @@ export class InViewDirective implements OnDestroy {
       }
 
       @if (hasResults()) {
-        @for (row of visibleRoles(); track row.role) {
+        @for (row of roles; track row.role) {
           <div class="mt-4">
             <p class="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-2">{{ row.label }}</p>
             <div class="flex flex-wrap gap-2">
@@ -365,23 +365,8 @@ export class BrandImagesPanelComponent implements OnDestroy {
   });
   readonly displayBusy = computed(() => this.displaySaving() || this.selecting() !== null || !!this.data()?.run_active);
 
-  /** FR-P2-59: false while the admin has hero generation off (missing = on). */
-  readonly heroEnabled = computed(() => this.data()?.hero_enabled !== false);
-  /** The Hero row is hidden while the hero is off, unless earlier runs left
-   * hero options or a hero is applied (so it can still be switched back). */
-  readonly visibleRoles = computed(() => {
-    if (this.heroEnabled()) {
-      return ROLES;
-    }
-    const keepHero = this.candidatesFor('hero').length > 0 || !this.isSelected('hero', null);
-    return keepHero ? ROLES : ROLES.filter((r) => r.role !== 'hero');
-  });
-  readonly startLabel = computed(() => {
-    if (this.hasResults()) {
-      return this.heroEnabled() ? 'Generate 3 more' : 'Generate 3 more logos';
-    }
-    return this.heroEnabled() ? 'Generate logo & hero' : 'Generate logo';
-  });
+  protected readonly roles = ROLES;
+  readonly startLabel = computed(() => (this.hasResults() ? 'Generate 3 more logos' : 'Generate logo'));
   readonly loadError = signal('');
   /** A poll failed and is being retried. */
   readonly reconnecting = signal(false);
@@ -797,7 +782,7 @@ export class BrandImagesPanelComponent implements OnDestroy {
   }
 
   private isPickable(candidate: BrandImageCandidate): boolean {
-    return candidate.passed && !!candidate.image_url && (candidate.role === 'logo' || candidate.role === 'hero');
+    return candidate.passed && !!candidate.image_url && candidate.role === 'logo';
   }
 
   private reset(): void {

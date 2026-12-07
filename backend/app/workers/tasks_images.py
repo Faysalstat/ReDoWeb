@@ -1,4 +1,4 @@
-"""Post-purchase "Generate logo & hero" run (PRD-phase2 R2 FR-P2-46..51;
+"""Post-purchase "Generate logo" run (PRD-phase2 R2 FR-P2-46..51;
 docs/phase2-implementation-plan.md "M3 (R2)" -> Run task).
 
 M10 (T10.4): the saved logo brief (brand_brief_service.get_brief) gives
@@ -7,12 +7,12 @@ sends the logo role to logo_svg.agent.run_svg_logo_batch with the tier's
 logo model (its text calls are recorded as image_generation under that
 model), "image" keeps run_batch and adds the Pillow lockup as a variant.
 SVG candidates store their concept, and the last runs' concepts are passed
-on so "Generate 3 more" doesn't repeat them. With `hero_generation_enabled`
-off the run has no hero row (brand_images_service.run_roles), so only the
-logo counts as "passed".
+on so "Generate 3 more" doesn't repeat them. Only the logo counts as
+"passed". AI hero images were removed (T11.1, 2026-12-06): a legacy queued
+"hero" row is not generated (it ends failed, "role not generated").
 
 routers/brand_images.start_brand_image_run inserted the run's queued
-image_batches rows (logo, hero, + section for new sites) under the project
+image_batches rows (logo, + section for new sites) under the project
 lock and enqueued this task with {project_id, tier, run_number}. Steps:
 
 1. load the project, the reviewed blueprint and (new sites) the wizard
@@ -20,14 +20,14 @@ lock and enqueued this task with {project_id, tier, run_number}. Steps:
 2. moderation pre-check (blocklist + fail-open LLM check). Refused -> every
    row `refused`, nothing charged, `image_gen.refused` with the source;
 3. rows -> `running`; image_agent.run_batch per role, the roles in parallel
-   (each run_batch is pure, no DB): logo x3, hero x3, section x
+   (each run_batch is pure, no DB): logo x3, section x
    section_count (capped at the generator's slots, with a shorter
    per-request deadline). Files go to brand_candidates/{tier}/{run}/ through
    process_generated_image; ids are "r{run}-{role}-...";
 4. image_credit_service.settle_run first (project lock, then wallet; it
    counts earlier runs only, so it doesn't need this run's statuses), then
    each row's status / user-safe candidates / finished_at and the usage
-   rows, all in one commit. Only logo / hero passes count (`passed_count`):
+   rows, all in one commit. Only logo passes count (`passed_count`):
    section images are a free bonus. InsufficientCreditsError at settle ->
    the run is failed, uncharged, and its candidate files removed. Every
    failure path after generation still writes the usage rows;
@@ -35,7 +35,7 @@ lock and enqueued this task with {project_id, tier, run_number}. Steps:
    data-rdw="section-N" anchors (brand_swap_service.apply_section_images,
    under tier_lock, in its own transaction after the run's commit, so no
    image_batches row lock is held). Best-effort: a failure is logged and
-   never fails the run. Logo and hero are never auto-applied.
+   never fails the run. The logo is never auto-applied.
 
 Any unexpected exception marks the run's rows failed (uncharged), logs
 `image_gen.run_failed` and re-raises, like the other tasks, so the queue
@@ -82,7 +82,7 @@ from ..services.wallet_service import InsufficientCreditsError
 
 logger = logging.getLogger(__name__)
 
-ROLE_COUNTS = {"logo": 3, "hero": 3}
+ROLE_COUNTS = {"logo": 3}
 # "Generate 3 more" (SVG engine): concepts of this many earlier runs of the
 # tier are passed on so they aren't repeated (FR-P2-67).
 PREVIOUS_CONCEPT_RUNS = 3
@@ -330,8 +330,9 @@ def _generate(
                 role_models[role] = model_config_service.get_logo_model(tier, db=db)
                 jobs[role].update(model=role_models[role],
                                   previous_concepts=_previous_concepts(db, project.id, tier, run_number))
-        else:
+        elif role in ROLE_COUNTS:
             jobs[role] = dict(n=ROLE_COUNTS[role])
+        # Any other role (a legacy "hero" row) is not generated.
     logger.info(
         "image run generating",
         extra=_log_extra("image_gen.run_generating", project.id, tier, run_number, roles=list(jobs), model=model,
@@ -395,7 +396,7 @@ def _finish(db, project, tier: str, run_number: int, ctx: dict, project_root: Pa
     model, qc_model = ctx["models"]
     pid = project.id
     now = datetime.now(timezone.utc)
-    # Only logo / hero passes are charged and use up the included run;
+    # Only logo passes are charged and use up the included run;
     # section images are a free bonus (still auto-applied below).
     passed = sum(batches[role].passed_count for role in image_credit_service.CHARGEABLE_ROLES if role in batches)
 

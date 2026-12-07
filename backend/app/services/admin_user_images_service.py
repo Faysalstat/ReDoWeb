@@ -4,7 +4,7 @@ as revised by R2; T8.5). Read-only: nothing here writes.
 A run is the set of image_batches rows sharing (project_id, tier,
 run_number), as in image_credit_service. Per run:
 
-- **succeeded** when a logo or hero row (`CHARGEABLE_ROLES`) succeeded; a
+- **succeeded** when a logo row (`CHARGEABLE_ROLES`) succeeded; a
   run where only section images passed counts as failed, the same rule
   that decides whether the included run is used up (T3.12);
 - a succeeded run is **included** when any of its rows has `is_free`,

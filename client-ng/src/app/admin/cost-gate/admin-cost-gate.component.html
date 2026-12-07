@@ -99,13 +99,6 @@
         Allow people in generated images
         <span class="sub" style="margin: 0">({{ p2.allow_people_in_images.is_default ? 'default' : 'admin override' }}: {{ p2.allow_people_in_images.value ? 'on' : 'off' }})</span>
       </label>
-      @if (p2.hero_generation_enabled; as hero) {
-        <label class="row" style="gap: var(--space-2); align-items: center; font-size: 14px; margin-top: var(--space-3)">
-          <input type="checkbox" [ngModel]="heroEnabledDraft()" (ngModelChange)="heroEnabledDraft.set($event)" />
-          Hero generation
-          <span class="sub" style="margin: 0">({{ hero.is_default ? 'default' : 'admin override' }}: {{ hero.value ? 'on' : 'off' }}) · Off: image runs make logos only. The price doesn't change.</span>
-        </label>
-      }
       @if (p2.logo_engine; as engine) {
         <div class="field" style="margin-top: var(--space-3)">
           <label for="p2-logo-engine">Logo engine</label>

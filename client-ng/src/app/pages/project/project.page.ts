@@ -297,7 +297,7 @@ export default class ProjectPage implements OnInit, OnDestroy {
     return this.status()?.tier_actions?.[tier] ?? NO_TIER_ACTIONS;
   }
 
-  /** Phase 2 R2: "Generate logo & hero" panel. The backend sets
+  /** Phase 2 R2: "Generate logo" panel. The backend sets
    * brand_images_available on purchased tiers; a purchase made during this
    * visit counts too (the status poll has already stopped by then). */
   brandImagesAvailable(tier: string): boolean {
